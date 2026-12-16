@@ -10,34 +10,11 @@ import {
   setDoc,
   updateDoc,
 } from "@/lib/db/firestore";
-import { httpsCallable } from "@/lib/db/functions";
-import { db, functions } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import type { CategoryRecord, SubCategoryRecord, TopicRecord, CategoryRecordNested } from "@/types/category";
 
 function toTrimmed(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-type SeedTaxonomyResult = {
-  status: "seeded" | "already-exists";
-  categories: number;
-  subCategories: number;
-  topics: number;
-  message: string;
-};
-
-
-interface SeedTaxonomyParams {
-  tenantId: string;
-}
-const seedTaxonomyCallable = httpsCallable<SeedTaxonomyParams, SeedTaxonomyResult>(
-  functions,
-  "seedTaxonomyFromXlsx",
-);
-
-export async function seedTaxonomyFromXlsx(tenantId: string): Promise<SeedTaxonomyResult> {
-  const result = await seedTaxonomyCallable({ tenantId });
-  return result.data;
 }
 
 /**

@@ -33,6 +33,7 @@ export type CoachingMenuItem = StudioMenuItem;
 
 type MenuOptions = {
   basePath?: string;
+  tenantId?: string;
   searchConfig?: SearchMenuConfig;
   referralsConfig?: ReferralsMenuConfig;
   developmentConfig?: DevelopmentMenuConfig;
@@ -102,7 +103,7 @@ function getCompanyMenu(basePath: string): StudioMenuGroup[] {
   ];
 }
 
-function getProfessionalMenu(basePath: string): StudioMenuGroup[] {
+function getProfessionalMenu(basePath: string, tenantId?: string): StudioMenuGroup[] {
   return [
     getDiscoverGroup(basePath),
     {
@@ -131,7 +132,9 @@ function getProfessionalMenu(basePath: string): StudioMenuGroup[] {
         { key: "activities", label: "Activities", href: buildPath(basePath, "/activities") },
         { key: "development-plan", label: "Development Plan", href: buildPath(basePath, "/development-plan") },
         { key: "messages", label: "Messages", href: buildPath(basePath, "/messages") },
-        { key: "promote-coach", label: "Promote Coach", href: buildPath(basePath, "/promote-coach") },
+        ...(tenantId === "coaching-studio"
+          ? [{ key: "promote-coach", label: "Promote Coach", href: buildPath(basePath, "/promote-coach") }]
+          : []),
         { key: "sign-out", label: "Sign Out", href: "", type: "signout" as const },
       ],
     },
@@ -191,7 +194,7 @@ export function getRoleMenuGroups(
     role === "company"
       ? getCompanyMenu(basePath)
       : role === "professional"
-        ? getProfessionalMenu(basePath)
+        ? getProfessionalMenu(basePath, options.tenantId)
         : getIndividualMenu(basePath);
 
   const searchEnabled = options.searchConfig?.enabled === true;

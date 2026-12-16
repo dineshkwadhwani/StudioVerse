@@ -220,8 +220,19 @@ function CarouselSection({
   );
 }
 
-function AssessLearnTransformTimeline({ userType }: { userType: UserType }) {
+function AssessLearnTransformTimeline({
+  userType,
+  professionalLabel,
+  learnerLabel,
+  tenantId,
+}: {
+  userType: UserType;
+  professionalLabel: string;
+  learnerLabel: string;
+  tenantId: string;
+}) {
   const isCoach = userType === "coach";
+  const isTraining = tenantId === "training-studio";
 
   return (
     <section id="method" className={styles.altTimeline}>
@@ -229,7 +240,9 @@ function AssessLearnTransformTimeline({ userType }: { userType: UserType }) {
         <div className={styles.altTimelineHeader}>
           <span className={styles.eyebrow}>The Method</span>
           <h2 className={styles.altTimelineTitle}>
-            {isCoach ? "A disciplined practice, end to end." : "A disciplined path, end to end."}
+            {isCoach
+              ? `A disciplined ${isTraining ? "training practice" : "practice"}, end to end.`
+              : "A disciplined learning path, end to end."}
           </h2>
         </div>
         <ol className={styles.timelineContainer}>
@@ -239,7 +252,7 @@ function AssessLearnTransformTimeline({ userType }: { userType: UserType }) {
               <h3>Assess</h3>
               <p>
                 {isCoach
-                  ? "Diagnose capability with validated instruments — translate signal into a coaching plan."
+                  ? `Diagnose capability with validated instruments and translate the signal into ${learnerLabel.toLowerCase()} development plans.`
                   : "Benchmark your capabilities against role-relevant standards and identify priority gaps."}
               </p>
             </div>
@@ -250,7 +263,7 @@ function AssessLearnTransformTimeline({ userType }: { userType: UserType }) {
               <h3>Learn</h3>
               <p>
                 {isCoach
-                  ? "Curate programmes, deliver content, and run sessions with structure and measurable outcomes."
+                  ? `Curate programmes, deliver content, and run sessions with structure and measurable outcomes for ${learnerLabel.toLowerCase()}s.`
                   : "Move through programmes and live sessions built for working executives, not classrooms."}
               </p>
             </div>
@@ -261,7 +274,7 @@ function AssessLearnTransformTimeline({ userType }: { userType: UserType }) {
               <h3>Transform</h3>
               <p>
                 {isCoach
-                  ? "Track outcomes per engagement, evidence your impact, and grow a defensible practice."
+                  ? `Track outcomes per engagement, evidence your impact, and grow a defensible ${professionalLabel.toLowerCase()} practice.`
                   : "Demonstrate growth with portable evidence — credible to your sponsors and your future self."}
               </p>
             </div>
@@ -608,8 +621,8 @@ export default function LandingPage({ config }: Props) {
   }), [activeSectionIntros?.events, activeSectionIntros?.programs, activeSectionIntros?.tools]);
   const sectionMeta = useMemo(() => getSectionMeta(sectionLabels, sectionIntros, basePath), [basePath, sectionIntros, sectionLabels]);
   const roleMenuItems = useMemo(
-    () => getRoleMenuItems(role, { basePath, searchConfig, referralsConfig }),
-    [basePath, role, searchConfig, referralsConfig]
+    () => getRoleMenuItems(role, { basePath, tenantId, searchConfig, referralsConfig }),
+    [basePath, tenantId, role, searchConfig, referralsConfig]
   );
   const brandSubtitle = "StudioVerse Platform";
   const supportEmail = `contact@${config.domain.replace(/^www\./, "")}`;
@@ -621,10 +634,14 @@ export default function LandingPage({ config }: Props) {
 
   const heroMessages = {
     coach: {
-      label: "Practitioner View",
-      title: `Build a practice you can stand behind.`,
-      copy: `Deliver best-in-class programmes, assess your clients with validated diagnostics, host signature events, and track outcomes — all in one practitioner-grade workspace.`,
-      primaryCta: "Start your practice",
+      label: `${config.roles.professional} View`,
+      title: tenantId === "training-studio"
+        ? "Build a training practice your learners can trust."
+        : "Build a practice you can stand behind.",
+      copy: tenantId === "training-studio"
+        ? `Deliver structured programmes, assess ${config.roles.individual.toLowerCase()}s with validated diagnostics, host signature events, and track outcomes — all in one training workspace.`
+        : `Deliver best-in-class programmes, assess your clients with validated diagnostics, host signature events, and track outcomes — all in one practitioner-grade workspace.`,
+      primaryCta: tenantId === "training-studio" ? "Start delivering training" : "Start your practice",
       secondaryCta: "How it works",
     },
     learner: {
@@ -875,7 +892,12 @@ export default function LandingPage({ config }: Props) {
         </div>
       </section>
 
-      <AssessLearnTransformTimeline userType={userType} />
+      <AssessLearnTransformTimeline
+        userType={effectiveUserType}
+        professionalLabel={config.roles.professional}
+        learnerLabel={config.roles.individual}
+        tenantId={tenantId}
+      />
 
       {activeSections?.tools !== false && tools.length > 0 && (
         <CarouselSection

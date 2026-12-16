@@ -55,6 +55,7 @@ export default function ProfileDropdownMenu({
   const roleMenuGroups = useMemo(
     () => getRoleMenuGroups(effectiveRole, {
       basePath,
+      tenantId,
       searchConfig,
       developmentConfig,
       referralsConfig: role === "superadmin" ? { enabled: true } : referralsConfig,

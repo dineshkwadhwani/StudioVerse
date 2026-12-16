@@ -92,6 +92,11 @@ export type TenantConfig = {
       tools?: string;
       events?: string;
     };
+    sectionIntros?: {
+      programs?: string;
+      tools?: string;
+      events?: string;
+    };
     heroImages?: {
       programs: string;
       tools: string;

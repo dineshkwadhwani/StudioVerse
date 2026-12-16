@@ -5,7 +5,6 @@ export type SeedScriptConfig = {
   displayName: string;
   description: string;
   tenants: string[]; // e.g. ["coaching-studio", "training-studio"]
-  callableName: string; // Firebase function name
 };
 
 export const SEED_SCRIPTS: SeedScriptConfig[] = [
@@ -14,56 +13,48 @@ export const SEED_SCRIPTS: SeedScriptConfig[] = [
     displayName: "Languages",
     description: "Seed 30 major languages for dropdowns.",
     tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
-    callableName: "seedLanguages",
   },
   {
     id: "taxonomy",
     displayName: "Taxonomy",
-    description: "Seed categories, subcategories, and topics.",
-    tenants: ["coaching-studio", "training-studio"],
-    callableName: "seedTaxonomyFromXlsx",
+    description: "Import tenant-specific categories, subcategories, and topics from an Excel workbook.",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
   {
     id: "competencies",
     displayName: "Competencies",
     description: "Seed 5 competency tables into the competency collection.",
     tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
-    callableName: "seedCompetencies",
   },
   {
     id: "earningPackages",
     displayName: "Credit Packages",
     description: "Seed credit packages (coins) for the tenant.",
-    tenants: ["coaching-studio"],
-    callableName: "seedCreditPackages",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
   {
     id: "listingPackages",
     displayName: "Listing Packages",
     description: "Seed free listing packages for program, assessment, and event.",
-    tenants: ["coaching-studio"],
-    callableName: "seedListingPackages",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
   {
     id: "promotionPackages",
     displayName: "Promotion Packages",
     description: "Seed free promotion packages for program, assessment, and event.",
-    tenants: ["coaching-studio"],
-    callableName: "seedPromotionPackages",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
   {
     id: "botPackages",
     displayName: "Bot Hero Packages",
     description: "Seed free bot hero packages for the tenant.",
-    tenants: ["coaching-studio"],
-    callableName: "seedBotPackages",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
   {
     id: "leadPackages",
     displayName: "Lead Packages",
     description: "Seed lead packages (company, coach, individual) for the tenant.",
-    tenants: ["coaching-studio"],
-    callableName: "seedLeadPackages",
+    tenants: ["coaching-studio", "training-studio", "recruitment-studio"],
   },
 ];
 

@@ -72,7 +72,7 @@ Landing content lives in `src/modules/landing`/studio landing configs and is kep
 
 ## 7. Seeding and competency frameworks
 
-- Seeds are server functions (`src/server/functions/admin`): `seedLanguages`, `seedTaxonomyFromXlsx`, `seedCompetencies`, `seedCreditPackages`, `seedListingPackages`, `seedPromotionPackages`, `seedBotPackages`, `seedLeadPackages`, `seedEarningPackages`. Catalogue for the UI: `src/config/seeds.config.ts`; UI: superadmin seed page (`SeedDataPage`). See `SEED_CONTEXT.md`.
+- Seeds are server functions (`src/server/functions/admin`): `seedLanguages`, `seedCompetencies`, `seedCreditPackages`, `seedListingPackages`, `seedPromotionPackages`, `seedBotPackages`, `seedLeadPackages`, `seedEarningPackages`. Taxonomy workbook imports use the superadmin-only `/api/admin/taxonomy` route and are tenant-scoped. Catalogue for the UI: `src/config/seeds.config.ts`; UI: superadmin seed page (`SeedDataPage`). See `SEED_CONTEXT.md`.
 - Competency templates: `src/config/competency-templates.ts` (`COMPETENCY_TEMPLATES`, 5 templates). Seeded per tenant with id `${tenantId}__<template-id>`. The tenant form offers the templates even before seeding and, on save, calls `seedCompetencies(tenantId)` and re-keys the chosen id.
 
 ## 8. Config / env (names only)

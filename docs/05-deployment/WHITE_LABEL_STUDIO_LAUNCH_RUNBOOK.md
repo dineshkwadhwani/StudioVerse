@@ -121,7 +121,7 @@ Mode selection:
 1. Sign in at `/admin` as superadmin (email + password, or OTP).
 2. Create the tenant (`tenants` row) with the **same `id` as the code registry** (`src/tenants/<new-tenant-id>`): name, domain, root context, status `inactive`. The superadmin portal shows `tenantId`/`tenantName`; the DB columns are `id`/`name`.
 3. Pick a **competency framework template** (5 available, `src/config/competency-templates.ts`); on save the frameworks are seeded and keyed `<tenantId>__<template>`. Re-seed via Seed Data if needed.
-4. Run **Seed Data** for the tenant: earning, credit, promotion, listing, bot-hero and lead packages; languages; taxonomy (`seedTaxonomyFromXlsx`). All seeds are re-runnable (no-op when already seeded).
+4. Run **Seed Data** for the tenant: earning, credit, promotion, listing, bot-hero and lead packages; languages; and taxonomy via the downloadable Excel template. Taxonomy upload targets one tenant at a time; reset is blocked when resources in that tenant reference its taxonomy.
 5. Ensure the **treasury wallet** `treasury::<tenantId>` exists (`/api/admin/tenants/ensure-treasury` / `backfillTenantTreasuryWallets`); opening balance = `wallet_config.superAdminOpeningCoins` (default 100000 when unset).
 6. Configure landing, wallet, mail, bot, lead, search, referral and development settings; verify notification toggles and template lookup (`src/tenants/<id>/notification-templates.json`).
 7. Complete the **activation checklist** (mail, wallet, bot, at least one published resource); only then set status `active`.

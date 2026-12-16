@@ -6,7 +6,7 @@ How reference data is seeded in the Supabase-based StudioVerse. Code truth: `src
 
 - Seeds are **server functions** (superadmin only), invoked from the superadmin portal at `/admin` (Seed Data page) through `httpsCallable` → `POST /api/fn/<name>`.
 - Registry: `src/server/functions/admin/index.ts`. Catalogue shown in the UI: `SEED_SCRIPTS` in `src/config/seeds.config.ts`.
-- All seeds are **idempotent** (insert missing, skip existing) and return counts such as `{added, skipped}`.
+- Most seed actions are **idempotent** (insert missing, skip existing) and return counts such as `{added, skipped}`. Taxonomy is a workbook import; reset replaces only the selected tenant after resource-link checks.
 - Tenant-scoped seeds take a `tenantId`; data is written through the DB shim into Postgres tables (`languages`, `categories`, `competency`, `earning_packages`, …).
 
 ## Seed catalogue
@@ -14,7 +14,7 @@ How reference data is seeded in the Supabase-based StudioVerse. Code truth: `src
 | Function | Writes | Notes |
 |---|---|---|
 | `seedLanguages` | `languages` | 30 major languages, read back as one set for dropdowns |
-| `seedTaxonomyFromXlsx` | `categories` | Categories → sub-categories → topics, from `src/server/seed-data/StudioVerse_CoachingStudio_Master_Taxonomy.xlsx`; scoped by tenant |
+| Taxonomy workbook import | `categories` | A superadmin selects one tenant and uploads an `.xlsx` using the downloadable master workbook format. Reset requires an explicit confirmation naming the tenant, replaces only that tenant's taxonomy, and is blocked when tenant-linked resources reference taxonomy. |
 | `seedCompetencies` | `competency` | 5 templates from `COMPETENCY_TEMPLATES`; ids `${tenantId}__<template-id>` |
 | `seedCreditPackages` | `earning_packages` (+ `coin_packages`) | Coin packages (Starter, Player, Champion, Pro, Elite) |
 | `seedListingPackages` | `earning_packages` / `listing_packages` | Free listing packages for program, assessment, event |
@@ -29,13 +29,13 @@ Lead fees live in `tenants.lead_config`, not in package rows. Service helpers `l
 
 Defined in `src/config/competency-templates.ts` (`COMPETENCY_TEMPLATES`): `corporate-professional-recommended`, `capability-based`, `learning-journey`, `leadership-executive-competencies`, `simple-universal`.
 
-- Frameworks are per tenant. The tenant form in the superadmin portal lists the templates even when the tenant id is blank or nothing is seeded yet; on save it runs `seedCompetencies(tenantId)` and re-keys the selected framework to `${tenantId}__<suffix>` (stored in `tenants.competency_framework`).
+- The five framework templates are platform-defined. The tenant form lists them even when the tenant id is blank or nothing is seeded yet, and shows the selected framework's level labels comma-separated below the dropdown. On save it runs `seedCompetencies(tenantId)` and re-keys the selected framework to `${tenantId}__<suffix>` (stored in `tenants.competency_framework`).
 - Known edge: choosing a framework before typing the tenant id can look blank in the dropdown, but the saved value is re-keyed correctly.
 
 ## New tenant bootstrap order
 
 1. Create the tenant in `/admin` (writes `tenants`; extras in `tenants.data`).
-2. Seed languages, taxonomy, competencies, then packages (credit, listing, promotion, bot, lead).
+2. Seed languages, upload taxonomy for the selected tenant, seed competencies, then packages (credit, listing, promotion, bot, lead).
 3. Verify per-studio Razorpay env vars and tenant mail/wallet/referral configs.
 4. See `docs/05-deployment/` for the launch runbooks.
 

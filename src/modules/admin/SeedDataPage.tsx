@@ -5,7 +5,13 @@ import { useEffect, useState } from "react";
 import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import styles from "./SuperAdminPortal.module.css";
 import { db } from "@/services/firebase";
-import { listCategoriesFlattened, seedTaxonomyFromXlsx } from "@/services/categories.service";
+import { listCategoriesNested } from "@/services/categories.service";
+import {
+  checkTaxonomyReset,
+  downloadTaxonomyTemplate,
+  uploadTaxonomyWorkbook,
+  type TaxonomyImportMode,
+} from "@/services/taxonomy-import.service";
 import { listCompetencies, seedCompetencies } from "@/services/competencies.service";
 import { seedLanguages, listLanguages } from "@/services/languages.service";
 import {
@@ -21,10 +27,6 @@ import { SEED_SCRIPTS, SeedScriptConfig } from "@/config/seeds.config";
 type TenantOption = {
   id: string;
   name: string;
-};
-
-type Props = {
-  operatorId: string;
 };
 
 type SeedState = {
@@ -46,11 +48,20 @@ const INITIAL: SeedState = {
 const DEFAULT_LANGUAGE_COUNT = 30;
 const DEFAULT_TENANT_ID = "all";
 
-export default function SeedDataPage({ operatorId }: Props) {
+type TaxonomyDialogMode = TaxonomyImportMode | null;
+
+export default function SeedDataPage() {
   const [tenantId, setTenantId] = useState<string>(DEFAULT_TENANT_ID);
   const [seedStates, setSeedStates] = useState<Record<string, SeedState>>({});
   const [availableTenants, setAvailableTenants] = useState<TenantOption[]>([]);
   const [loadingTenants, setLoadingTenants] = useState(true);
+  const [taxonomyDialogMode, setTaxonomyDialogMode] = useState<TaxonomyDialogMode>(null);
+  const [taxonomyFile, setTaxonomyFile] = useState<File | null>(null);
+  const [taxonomyDialogBusy, setTaxonomyDialogBusy] = useState(false);
+  const [taxonomyDialogError, setTaxonomyDialogError] = useState("");
+  const [taxonomyResetBlocked, setTaxonomyResetBlocked] = useState(false);
+  const [taxonomyResetConfirmationOpen, setTaxonomyResetConfirmationOpen] = useState(false);
+  const [taxonomyTemplateBusy, setTaxonomyTemplateBusy] = useState(false);
 
   useEffect(() => {
     void fetchAvailableTenants();
@@ -84,7 +95,7 @@ export default function SeedDataPage({ operatorId }: Props) {
       try {
         if (script.id === "languages") {
           const languageRows = await listLanguages();
-          const seeded = languageRows.length >= 30;
+          const seeded = languageRows.length >= DEFAULT_LANGUAGE_COUNT;
           newStates[script.id] = {
             checking: false,
             busy: false,
@@ -95,16 +106,29 @@ export default function SeedDataPage({ operatorId }: Props) {
             error: "",
           };
         } else if (script.id === "taxonomy") {
-          const taxonomyData = await listCategoriesFlattened();
-          const { categories, subCategories, topics } = taxonomyData;
-          const seeded = categories.length > 0 && subCategories.length > 0 && topics.length > 0;
+          const taxonomyData = selectedTenant === "all"
+            ? []
+            : (await listCategoriesNested()).filter((category) => category.tenantId === selectedTenant);
+          const subCategoryCount = taxonomyData.reduce(
+            (total, category) => total + category.subCategories.length,
+            0,
+          );
+          const topicCount = taxonomyData.reduce(
+            (total, category) =>
+              total +
+              category.subCategories.reduce((subTotal, subCategory) => subTotal + subCategory.topics.length, 0),
+            0,
+          );
+          const seeded = taxonomyData.length > 0;
           newStates[script.id] = {
             checking: false,
             busy: false,
             seeded,
             message: seeded
-              ? "Already seeded. Taxonomy data exists in this environment."
-              : "Not seeded yet.",
+              ? `Already seeded. Found ${taxonomyData.length} categories, ${subCategoryCount} sub-categories, and ${topicCount} topics for this tenant.`
+              : selectedTenant === "all"
+                ? "Select one tenant to check taxonomy status."
+                : "Not seeded yet.",
             error: "",
           };
         } else if (script.id === "competencies") {
@@ -212,9 +236,8 @@ export default function SeedDataPage({ operatorId }: Props) {
     
     setSeedStates((prev) => ({ ...prev, [script.id]: { ...prev[script.id], busy: true } }));
     try {
-      let result: any;
       if (script.id === "languages") {
-        result = await seedLanguages(tenantId);
+        const result = await seedLanguages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -227,23 +250,8 @@ export default function SeedDataPage({ operatorId }: Props) {
             error: "",
           },
         }));
-      } else if (script.id === "taxonomy") {
-        result = await seedTaxonomyFromXlsx(tenantId);
-        const totalAdded = result.categories + result.subCategories + result.topics;
-        setSeedStates((prev) => ({
-          ...prev,
-          [script.id]: {
-            checking: false,
-            busy: false,
-            seeded: true,
-            message: totalAdded > 0
-              ? `Taxonomy seeded. Added ${result.categories} categories, ${result.subCategories} sub-categories, and ${result.topics} topics.`
-              : "Already seeded. No new taxonomy records were added.",
-            error: "",
-          },
-        }));
       } else if (script.id === "competencies") {
-        result = await seedCompetencies(tenantId);
+        const result = await seedCompetencies(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -257,7 +265,7 @@ export default function SeedDataPage({ operatorId }: Props) {
           },
         }));
       } else if (script.id === "earningPackages") {
-        result = await seedCreditPackages(tenantId);
+        const result = await seedCreditPackages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -271,7 +279,7 @@ export default function SeedDataPage({ operatorId }: Props) {
           },
         }));
       } else if (script.id === "promotionPackages") {
-        result = await seedPromotionPackages(tenantId);
+        const result = await seedPromotionPackages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -285,7 +293,7 @@ export default function SeedDataPage({ operatorId }: Props) {
           },
         }));
       } else if (script.id === "listingPackages") {
-        result = await seedListingPackages(tenantId);
+        const result = await seedListingPackages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -299,7 +307,7 @@ export default function SeedDataPage({ operatorId }: Props) {
           },
         }));
       } else if (script.id === "botPackages") {
-        result = await seedBotPackages(tenantId);
+        const result = await seedBotPackages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -313,7 +321,7 @@ export default function SeedDataPage({ operatorId }: Props) {
           },
         }));
       } else if (script.id === "leadPackages") {
-        result = await seedLeadPackages(tenantId);
+        const result = await seedLeadPackages(tenantId);
         setSeedStates((prev) => ({
           ...prev,
           [script.id]: {
@@ -339,6 +347,95 @@ export default function SeedDataPage({ operatorId }: Props) {
     }
   }
 
+  async function openTaxonomyDialog(mode: TaxonomyDialogMode): Promise<void> {
+    if (!mode) return;
+    if (tenantId === "all") {
+      setSeedStates((prev) => ({
+        ...prev,
+        taxonomy: {
+          ...prev.taxonomy,
+          error: "Please select a specific tenant before importing taxonomy.",
+        },
+      }));
+      return;
+    }
+
+    setTaxonomyDialogMode(mode);
+    setTaxonomyFile(null);
+    setTaxonomyDialogError("");
+    setTaxonomyResetBlocked(false);
+    setTaxonomyResetConfirmationOpen(false);
+    if (mode !== "reset") return;
+
+    setTaxonomyDialogBusy(true);
+    try {
+      const result = await checkTaxonomyReset(tenantId);
+      if (!result.canReset) {
+        setTaxonomyResetBlocked(true);
+        setTaxonomyDialogError(result.message);
+      }
+    } catch (error) {
+      setTaxonomyResetBlocked(true);
+      setTaxonomyDialogError(
+        error instanceof Error ? error.message : "Unable to check whether this taxonomy can be reset.",
+      );
+    } finally {
+      setTaxonomyDialogBusy(false);
+    }
+  }
+
+  function closeTaxonomyDialog(): void {
+    if (taxonomyDialogBusy) return;
+    setTaxonomyDialogMode(null);
+    setTaxonomyFile(null);
+    setTaxonomyDialogError("");
+    setTaxonomyResetBlocked(false);
+    setTaxonomyResetConfirmationOpen(false);
+  }
+
+  async function handleTaxonomyImport(): Promise<void> {
+    if (!taxonomyDialogMode || !taxonomyFile || tenantId === "all") return;
+    setTaxonomyDialogBusy(true);
+    setTaxonomyDialogError("");
+    try {
+      const counts = await uploadTaxonomyWorkbook({
+        tenantId,
+        mode: taxonomyDialogMode,
+        file: taxonomyFile,
+      });
+      setSeedStates((prev) => ({
+        ...prev,
+        taxonomy: {
+          checking: false,
+          busy: false,
+          seeded: true,
+          message: `Taxonomy ${taxonomyDialogMode === "reset" ? "reset" : "seeded"} for this tenant: ${counts.categories} categories, ${counts.subCategories} sub-categories, and ${counts.topics} topics.`,
+          error: "",
+        },
+      }));
+      setTaxonomyDialogMode(null);
+      setTaxonomyFile(null);
+    } catch (error) {
+      setTaxonomyDialogError(error instanceof Error ? error.message : "Taxonomy import failed.");
+    } finally {
+      setTaxonomyDialogBusy(false);
+    }
+  }
+
+  async function handleTaxonomyTemplateDownload(): Promise<void> {
+    setTaxonomyTemplateBusy(true);
+    setTaxonomyDialogError("");
+    try {
+      await downloadTaxonomyTemplate();
+    } catch (error) {
+      setTaxonomyDialogError(
+        error instanceof Error ? error.message : "Failed to download the taxonomy template.",
+      );
+    } finally {
+      setTaxonomyTemplateBusy(false);
+    }
+  }
+
 
   // Filter scripts for selected tenant ("all" shows all scripts)
   const availableScripts = tenantId === "all"
@@ -354,7 +451,7 @@ export default function SeedDataPage({ operatorId }: Props) {
       <div className={styles.contentBox} style={{ marginBottom: 32 }}>
         <h1 className={styles.title}>Seed Data</h1>
         <p className={styles.subtitle}>
-          Populate reference data for a new environment. All seed operations are idempotent and safe to re-run. Select a tenant to view and run available seed scripts.
+          Populate reference data for a tenant. Select one tenant to view and run its available seed operations. Taxonomy is imported from an Excel workbook.
         </p>
         <div style={{ marginTop: 18, maxWidth: 320 }}>
           <label className={styles.label} htmlFor="tenant-select">Tenant</label>
@@ -398,25 +495,205 @@ export default function SeedDataPage({ operatorId }: Props) {
               {tenantId === "all" && (
                 <p style={{ fontSize: "0.85rem", color: "#e74c3c", margin: 0 }}>Select a tenant to seed</p>
               )}
-              <button
-                type="button"
-                className={state.seeded ? styles.ghostButton : styles.button}
-                onClick={() => handleSeed(script)}
-                disabled={state.busy || state.seeded || state.checking}
-                style={{ alignSelf: "flex-start", marginTop: "auto" }}
-              >
-                {state.checking
-                  ? "Checking..."
-                  : state.busy
-                    ? "Seeding..."
-                    : state.seeded
-                      ? "Seeded"
-                      : `Seed ${script.displayName}`}
-              </button>
+              {script.id === "taxonomy" ? (
+                <div className={styles.actions} style={{ marginTop: "auto" }}>
+                  {state.seeded ? (
+                    <>
+                      <button type="button" className={styles.ghostButton} disabled>
+                        Seeded
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.button}
+                        onClick={() => void openTaxonomyDialog("reset")}
+                        disabled={state.checking || tenantId === "all"}
+                      >
+                        Reset
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.button}
+                      onClick={() => void openTaxonomyDialog("seed")}
+                      disabled={state.checking || tenantId === "all"}
+                    >
+                      {state.checking ? "Checking..." : "Seed Taxonomy"}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={state.seeded ? styles.ghostButton : styles.button}
+                  onClick={() => handleSeed(script)}
+                  disabled={state.busy || state.seeded || state.checking}
+                  style={{ alignSelf: "flex-start", marginTop: "auto" }}
+                >
+                  {state.checking
+                    ? "Checking..."
+                    : state.busy
+                      ? "Seeding..."
+                      : state.seeded
+                        ? "Seeded"
+                        : `Seed ${script.displayName}`}
+                </button>
+              )}
             </div>
           );
         })}
       </div>
+
+      {taxonomyDialogMode ? (
+        <div
+          className={styles.modalOverlay}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeTaxonomyDialog();
+          }}
+        >
+          <section
+            className={styles.modal}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="taxonomy-dialog-title"
+          >
+            <header className={styles.modalHeader}>
+              <div>
+                <h3 id="taxonomy-dialog-title">
+                  {taxonomyDialogMode === "reset" ? "Reset tenant taxonomy" : "Seed tenant taxonomy"}
+                </h3>
+                <p className={styles.info} style={{ marginBottom: 0 }}>
+                  Selected tenant: <strong>{tenantNameById.get(tenantId) ?? tenantId}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                className={styles.modalCloseButton}
+                onClick={closeTaxonomyDialog}
+                aria-label="Close taxonomy dialog"
+                disabled={taxonomyDialogBusy}
+              >
+                ×
+              </button>
+            </header>
+            <div className={styles.modalBody}>
+              {taxonomyResetConfirmationOpen ? (
+                <>
+                  <p className={styles.error} role="alert">
+                    This will reset all existing taxonomy for{" "}
+                    <strong>{tenantNameById.get(tenantId) ?? tenantId}</strong>. The uploaded workbook will replace it.
+                    Do you want to continue?
+                  </p>
+                  {taxonomyDialogError ? (
+                    <p className={styles.error} role="alert">{taxonomyDialogError}</p>
+                  ) : null}
+                  <div className={styles.actions}>
+                    <button
+                      type="button"
+                      className={styles.ghostButton}
+                      onClick={() => setTaxonomyResetConfirmationOpen(false)}
+                      disabled={taxonomyDialogBusy}
+                    >
+                      Go back
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.button}
+                      onClick={() => void handleTaxonomyImport()}
+                      disabled={taxonomyDialogBusy}
+                    >
+                      {taxonomyDialogBusy ? "Resetting..." : "Confirm reset"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {taxonomyDialogMode === "reset" ? (
+                    <p className={styles.error}>
+                      Reset replaces this tenant’s existing taxonomy. Existing resources linked to its taxonomy prevent reset.
+                    </p>
+                  ) : (
+                    <p className={styles.info}>
+                      Upload an Excel workbook to seed taxonomy for this tenant only.
+                    </p>
+                  )}
+                  {taxonomyDialogBusy && !taxonomyFile ? (
+                    <p className={styles.info}>Checking reset eligibility...</p>
+                  ) : null}
+                  <p>
+                    <button
+                      type="button"
+                      className={styles.badgeButton}
+                      onClick={() => void handleTaxonomyTemplateDownload()}
+                      disabled={taxonomyTemplateBusy || taxonomyDialogBusy}
+                    >
+                      {taxonomyTemplateBusy ? "Preparing template..." : "Download Excel template"}
+                    </button>
+                  </p>
+                  {!taxonomyResetBlocked ? (
+                    <>
+                      <label className={styles.label} htmlFor="taxonomy-workbook">
+                        Taxonomy workbook (.xlsx)
+                      </label>
+                      <input
+                        id="taxonomy-workbook"
+                        className={styles.input}
+                        type="file"
+                        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        onChange={(event) => {
+                          setTaxonomyFile(event.target.files?.[0] ?? null);
+                          setTaxonomyDialogError("");
+                        }}
+                        disabled={taxonomyDialogBusy}
+                      />
+                      {taxonomyFile ? (
+                        <p className={styles.info}>Selected: {taxonomyFile.name}</p>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {taxonomyDialogError ? (
+                    <p className={styles.error} role="alert">{taxonomyDialogError}</p>
+                  ) : null}
+                  <div className={styles.actions}>
+                    <button
+                      type="button"
+                      className={styles.ghostButton}
+                      onClick={closeTaxonomyDialog}
+                      disabled={taxonomyDialogBusy}
+                    >
+                      Cancel
+                    </button>
+                    {!taxonomyResetBlocked ? (
+                      <button
+                        type="button"
+                        className={styles.button}
+                        onClick={() => {
+                          if (taxonomyDialogMode === "reset") {
+                            setTaxonomyResetConfirmationOpen(true);
+                          } else {
+                            void handleTaxonomyImport();
+                          }
+                        }}
+                        disabled={
+                          taxonomyDialogBusy ||
+                          !taxonomyFile ||
+                          (taxonomyDialogMode === "reset" && taxonomyDialogError.length > 0)
+                        }
+                      >
+                        {taxonomyDialogBusy
+                          ? "Importing..."
+                          : taxonomyDialogMode === "reset"
+                            ? "Replace taxonomy"
+                            : "Import taxonomy"}
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }

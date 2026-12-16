@@ -38,7 +38,6 @@ Helpers: `requireCaller`, `requireSuperadmin` (active superadmin), `str`. Valida
 | `createEvent`, `updateEvent` | same | Same for events. |
 | `createAssessment`, `updateAssessment` | active superadmin | Validated assessment write (questions, scoring, report config). |
 | `seedLanguages` | superadmin | 30 default languages for `{tenantId}`. |
-| `seedTaxonomyFromXlsx` | superadmin | Categories/sub-categories from `src/server/seed-data/*.xlsx` (fallback rows). |
 | `seedCompetencies` | superadmin | From `config/competency-templates`; ids `{tenant}__{templateId}`. |
 | `seedEarningPackages`, `seedCreditPackages`, `seedPromotionPackages`, `seedListingPackages`, `seedBotPackages`, `seedLeadPackages` | superadmin | Default package rows of each type for `{tenantId}`. |
 
@@ -53,6 +52,7 @@ Auth legend: **Session** = valid Supabase session; **SA** = active superadmin; *
 | `/api/auth/session` | POST | Session | Bootstrap profile for `{tenantId}` (or `platform`); claims invitations; returns `ok`/`no-profile`/`wrong-studio`. |
 | `/api/auth/register` | POST | Session | Create the `users` profile (role company/professional/individual). 409 on duplicates. |
 | `/api/fn/[name]` | POST | Session | Server-function dispatcher (§1). |
+| `/api/admin/taxonomy` | GET/POST | SA | Download the Excel template, check whether tenant taxonomy reset is allowed, and import/reset a workbook for exactly one tenant. Reset is blocked when tenant-linked resources reference taxonomy. |
 | `/api/admin/tenants/ensure-treasury` | POST | SA | Create the tenant treasury wallet with `openingCoins`. |
 | `/api/admin/users/create-superadmin` | POST | SA | Create auth user + superadmin profile (`tenant_id platform`); claims pending invitation. |
 | `/api/users/create-scoped` | POST | Session (company/professional) | `lookup`/`create` managed users. Professionals create individuals only; company can create professionals/individuals. Creates auth user, profile, wallet and welcome coins; sends Resend email; rolls back auth user on failure. |

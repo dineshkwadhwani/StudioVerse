@@ -19,7 +19,6 @@ import {
   listCategories,
   listSubCategories,
   listTopics,
-  seedTaxonomyFromXlsx,
   saveCategory,
   saveSubCategory,
   saveTopic,
@@ -204,25 +203,6 @@ export default function ManageCategoriesPage({ operatorId }: ManageCategoriesPag
       setSuccess("Topic saved.");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Failed to save topic.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSeedTaxonomy(): Promise<void> {
-    setBusy(true);
-    resetMessages();
-    try {
-      const result = await seedTaxonomyFromXlsx("coaching-studio");
-      if (result.status === "already-exists") {
-        setSuccess(result.message);
-        return;
-      }
-      await refreshAll();
-      const detailMessage = `Taxonomy seeded successfully! Added ${result.categories} categories, ${result.subCategories} sub-categories, and ${result.topics} topics.`;
-      setSuccess(detailMessage);
-    } catch (seedError) {
-      setError(seedError instanceof Error ? seedError.message : "Failed to seed taxonomy.");
     } finally {
       setBusy(false);
     }

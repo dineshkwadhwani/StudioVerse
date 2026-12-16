@@ -616,6 +616,9 @@ export default function SuperAdminPortal() {
   const [userForm, setUserForm] = useState<UserFormState>(EMPTY_USER_FORM);
   const [tenantForm, setTenantForm] = useState<TenantFormState>(EMPTY_TENANT_FORM);
   const [tenantCompetencyFrameworks, setTenantCompetencyFrameworks] = useState<CompetencyRecord[]>([]);
+  const selectedTenantFramework = tenantCompetencyFrameworks.find(
+    (framework) => framework.id === tenantForm.competencyFramework.competencyId,
+  );
   const [frameworksSeeded, setFrameworksSeeded] = useState(false);
   const [tenantManageView, setTenantManageView] = useState<TenantManageView>("tenants");
   const [selectedChecklistTenantId, setSelectedChecklistTenantId] = useState<string>("");
@@ -641,8 +644,8 @@ export default function SuperAdminPortal() {
         tenantId,
         name: template.name,
         sortOrder: template.sortOrder,
-        levels: [],
-      })) as unknown as CompetencyRecord[];
+        levels: template.levels,
+      }));
 
       if (!tenantId) {
         setFrameworksSeeded(false);
@@ -2604,7 +2607,7 @@ export default function SuperAdminPortal() {
           ) : null}
 
           {activeMenu === "seed-data" ? (
-            <SeedDataPage operatorId={profile.id} />
+            <SeedDataPage />
           ) : null}
 
           {activeMenu === "referrals" ? (
@@ -3070,6 +3073,12 @@ export default function SuperAdminPortal() {
                   <option key={framework.id} value={framework.id}>{framework.name}</option>
                 ))}
               </select>
+              {selectedTenantFramework ? (
+                <p className={styles.subtitle} aria-live="polite">
+                  <strong>Competency levels:</strong>{" "}
+                  {selectedTenantFramework.levels.map((level) => level.label).join(", ")}
+                </p>
+              ) : null}
               <p className={styles.subtitle}>
                 The standard frameworks are added to this tenant automatically when you save.
               </p>

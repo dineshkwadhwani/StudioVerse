@@ -45,6 +45,7 @@ import type { CompetencyLevelOption } from "@/types/competency";
 import { getTenantCompetencyFrameworkDetails } from "@/services/tenant-competency.service";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import { auth } from "@/lib/auth/client";
+import ProgramBulkLoadDialog from "./ProgramBulkLoadDialog";
 
 type TenantOption = {
   id: string;
@@ -114,6 +115,7 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
   const [formOpen, setFormOpen] = useState(false);
   const [formValues, setFormValues] = useState<ProgramFormValues>(createProgramFormValues());
   const [selectedThumbnail, setSelectedThumbnail] = useState<File | null>(null);
+  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
   const [promotionPackages, setPromotionPackages] = useState<PromotionPackageRecord[]>([]);
   const [promotionPackagesLoading, setPromotionPackagesLoading] = useState(false);
   const [listingPackages, setListingPackages] = useState<ListingPackageRecord[]>([]);
@@ -302,6 +304,10 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
     setMessage("");
     setError("");
     setFormOpen(true);
+  }
+
+  function openBulkDialog(): void {
+    setBulkDialogOpen(true);
   }
 
   function openEdit(program: ProgramRecord): void {
@@ -577,6 +583,15 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
           <button type="button" className={styles.button} onClick={openCreate}>
             Add Program
           </button>
+          <button
+            type="button"
+            className={styles.ghostButton}
+            onClick={openBulkDialog}
+            disabled={!selectedTenantId || loading}
+            title={!selectedTenantId ? "Select one tenant to bulk load programs." : undefined}
+          >
+            Bulk Load
+          </button>
         </div>
       </div>
 
@@ -683,6 +698,15 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
           onRemoveThumbnail={removeCurrentThumbnail}
           onCancel={closeForm}
           onSave={() => void submit()}
+        />
+      ) : null}
+
+      {bulkDialogOpen ? (
+        <ProgramBulkLoadDialog
+          tenantId={selectedTenantId}
+          tenantName={tenants.find((tenant) => tenant.tenantId === selectedTenantId)?.tenantName ?? selectedTenantId}
+          onClose={() => setBulkDialogOpen(false)}
+          onImported={() => refreshPrograms(selectedTenantId)}
         />
       ) : null}
     </article>

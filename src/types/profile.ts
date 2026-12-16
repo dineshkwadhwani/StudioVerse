@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 
 export const PROFILE_USER_TYPES = ["company", "professional", "individual"] as const;
 

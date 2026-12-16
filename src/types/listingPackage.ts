@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 
 export const LISTING_PACKAGE_RESOURCE_TYPES = ["program", "event", "assessment"] as const;
 export const LISTING_PACKAGE_DURATION_UNITS = ["days", "weeks", "months"] as const;

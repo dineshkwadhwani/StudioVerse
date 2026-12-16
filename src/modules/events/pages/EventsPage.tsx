@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import { listEvents, listLandingPageEvents } from "@/services/events.service";
 import { EVENT_TYPE_LABELS, type EventRecord } from "@/types/event";
@@ -12,6 +11,7 @@ import TenantViewAllHeader from "@/modules/landing/components/ViewAllHeader";
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import styles from "./EventsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   config: TenantConfig;

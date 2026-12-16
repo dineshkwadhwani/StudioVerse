@@ -6,7 +6,7 @@ import {
   where,
   type DocumentData,
   type Timestamp,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 
 export type GuestLogCategory = "coaching-studio" | "training-studio" | "recruitment-studio" | "general";

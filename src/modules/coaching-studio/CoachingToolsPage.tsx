@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { collection, getDocs } from "firebase/firestore";
-import { onAuthStateChanged } from "firebase/auth";
+import { collection, getDocs } from "@/lib/db/firestore";
 import TenantViewAllHeader from "@/modules/coaching-studio/CoachingViewAllHeader";
 import DetailModal, { type DetailItem } from "@/modules/activities/components/DetailModal";
 import LoginRegisterModal from "@/modules/auth/components/LoginRegisterModal";
-import { db, auth } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import type { AssessmentRecord } from "@/types/assessment";
 import type { TenantConfig } from "@/types/tenant";
 import landingStyles from "@/modules/coaching-studio/CoachingLandingPage.module.css";
 import styles from "@/modules/coaching-studio/CoachingProgramsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserType = "coach" | "learner";
 type UserRole = "company" | "professional" | "individual";

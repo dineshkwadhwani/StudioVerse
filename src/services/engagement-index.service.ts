@@ -6,7 +6,7 @@ import {
   query,
   where,
   Timestamp,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 
 export type EngagementTier = "active-user" | "moderate-user" | "occasional-visitor";

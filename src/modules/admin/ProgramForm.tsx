@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import styles from "./SuperAdminPortal.module.css";
-import { auth } from "@/services/firebase";
+
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
 import { listLanguages } from "@/services/languages.service";
 import {
@@ -23,6 +23,7 @@ import type { CategoryRecord, SubCategoryRecord, TopicRecord } from "@/types/cat
 import type { LanguageRecord } from "@/services/languages.service";
 import type {ProgramFormErrors} from "@/lib/validation/program.schema";
 import type { CompetencyLevelOption } from "@/types/competency";
+import { auth } from "@/lib/auth/client";
 
 type TenantOption = {
   id: string;

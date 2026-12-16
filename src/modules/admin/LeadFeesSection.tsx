@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Timestamp, collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { Timestamp, collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import styles from "./SuperAdminPortal.module.css";
 import type { LeadPackageRecord } from "@/types/earningPackages";

@@ -1,7 +1,7 @@
 'use client';
 import { db } from "@/services/firebase";
 import { useEffect, useState } from "react";
-import { collection, getDocs, limit, query } from "firebase/firestore";
+import { collection, getDocs, limit, query } from "@/lib/db/firestore";
 
 export default function HandshakeTest() {
   const [status, setStatus] = useState("📡 Initializing Handshake...");

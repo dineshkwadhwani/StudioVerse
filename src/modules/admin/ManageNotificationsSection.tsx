@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Timestamp } from "firebase/firestore";
+import { Timestamp } from "@/lib/db/firestore";
 import styles from "./SuperAdminPortal.module.css";
 import {
   createDefaultNotificationReminderDays,

@@ -1,4 +1,4 @@
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { listCompetencies } from "@/services/competencies.service";
 import {

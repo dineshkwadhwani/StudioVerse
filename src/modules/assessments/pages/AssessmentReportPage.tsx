@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams, usePathname } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
 import DetailModal, { type DetailItem } from "@/modules/activities/components/DetailModal";
 import {
   DEFAULT_REPORT_STYLE,
@@ -15,8 +14,9 @@ import {
   getLatestAssessmentReportByAssignmentId,
   type AssessmentReportRecommendation,
 } from "@/services/assessment-runtime.service";
-import { auth } from "@/services/firebase";
+
 import type { AssessmentReportRecord, AssessmentReportStyle } from "@/types/assessment";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserRole = "company" | "professional" | "individual" | "superadmin";
 

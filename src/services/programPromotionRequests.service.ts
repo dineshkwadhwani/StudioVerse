@@ -6,7 +6,7 @@ import {
   serverTimestamp,
   updateDoc,
   type DocumentData,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { type AssessmentPromotionStatus, type AssessmentRecord } from "@/types/assessment";
 import { db } from "@/services/firebase";
 import { getWalletByUserAndTenant } from "@/services/wallet.service";

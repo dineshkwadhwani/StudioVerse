@@ -3,16 +3,15 @@
 import { Fragment, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signOut } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { useTenantDevelopmentConfig } from "@/hooks/useTenantDevelopmentConfig";
 import { useTenantSearchConfig } from "@/hooks/useTenantSearchConfig";
 import { useTenantReferralsConfig } from "@/hooks/useTenantReferralsConfig";
 import { getRoleLabel, getRoleMenuGroups } from "@/modules/activities/config/menuConfig";
 import type { StudioUserRole } from "@/modules/activities/config/menuConfig";
-import { clearAuthSessionCookies } from "@/lib/auth/sessionCookies";
 import styles from "./ProfileDropdownMenu.module.css";
+import { auth, signOut } from "@/lib/auth/client";
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -70,7 +69,6 @@ export default function ProfileDropdownMenu({
   async function handleSignOut() {
     await signOut(auth);
     sessionStorage.clear();
-    clearAuthSessionCookies();
     router.replace(basePath);
   }
 

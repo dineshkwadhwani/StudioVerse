@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import { getScopedEvents, canUserEditEvent, type UserScopeContext } from "@/services/events-scoped.service";
 import type { EventRecord } from "@/types/event";
@@ -17,6 +16,7 @@ import DetailModal, { type DetailItem } from "@/modules/activities/components/De
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import styles from "@/modules/programs/pages/ManageProgramsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   config: TenantConfig;

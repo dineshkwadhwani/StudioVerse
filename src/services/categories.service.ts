@@ -2,12 +2,14 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   getDocs,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
-} from "firebase/firestore";
+  updateDoc,
+} from "@/lib/db/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "@/services/firebase";
 import type { CategoryRecord, SubCategoryRecord, TopicRecord, CategoryRecordNested } from "@/types/category";
@@ -189,6 +191,27 @@ export async function saveCategory(args: {
   return created.id;
 }
 
+type NestedTopic = { id: string; name: string; description: string };
+type NestedSubCategory = { id: string; name: string; description?: string; topics: NestedTopic[] };
+
+async function updateCategorySubCategories(
+  categoryId: string,
+  operatorId: string,
+  mutate: (subCategories: NestedSubCategory[]) => void,
+): Promise<void> {
+  const ref = doc(db, "categories", categoryId.trim());
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) {
+    throw new Error("Category not found.");
+  }
+  const raw = snapshot.data().subCategories;
+  const subCategories: NestedSubCategory[] = Array.isArray(raw)
+    ? raw.map((sub: NestedSubCategory) => ({ ...sub, topics: Array.isArray(sub.topics) ? [...sub.topics] : [] }))
+    : [];
+  mutate(subCategories);
+  await updateDoc(ref, { subCategories, updatedBy: operatorId, updatedAt: serverTimestamp() });
+}
+
 export async function saveSubCategory(args: {
   id?: string;
   tenantId: string;
@@ -199,31 +222,14 @@ export async function saveSubCategory(args: {
   description: string;
   operatorId: string;
 }): Promise<string> {
-  const normalizedName = args.name.trim();
-  const normalizedDescription = args.description.trim();
-
-  const payload = {
-    tenantId: args.tenantId.trim(),
-    tenantName: args.tenantName.trim(),
-    categoryId: args.categoryId.trim(),
-    categoryName: args.categoryName.trim(),
-    name: normalizedName,
-    description: normalizedDescription,
-    updatedBy: args.operatorId,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (args.id) {
-    await setDoc(doc(db, "subCategories", args.id), payload, { merge: true });
-    return args.id;
-  }
-
-  const created = await addDoc(collection(db, "subCategories"), {
-    ...payload,
-    createdBy: args.operatorId,
-    createdAt: serverTimestamp(),
+  const id = args.id ?? crypto.randomUUID();
+  await updateCategorySubCategories(args.categoryId, args.operatorId, (subCategories) => {
+    const next = { name: args.name.trim(), description: args.description.trim() };
+    const existing = subCategories.find((sub) => sub.id === id);
+    if (existing) Object.assign(existing, next);
+    else subCategories.push({ id, ...next, topics: [] });
   });
-  return created.id;
+  return id;
 }
 
 export async function saveTopic(args: {
@@ -238,31 +244,14 @@ export async function saveTopic(args: {
   description: string;
   operatorId: string;
 }): Promise<string> {
-  const normalizedName = args.name.trim();
-  const normalizedDescription = args.description.trim();
-
-  const payload = {
-    tenantId: args.tenantId.trim(),
-    tenantName: args.tenantName.trim(),
-    categoryId: args.categoryId.trim(),
-    categoryName: args.categoryName.trim(),
-    subCategoryId: args.subCategoryId.trim(),
-    subCategoryName: args.subCategoryName.trim(),
-    name: normalizedName,
-    description: normalizedDescription,
-    updatedBy: args.operatorId,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (args.id) {
-    await setDoc(doc(db, "topics", args.id), payload, { merge: true });
-    return args.id;
-  }
-
-  const created = await addDoc(collection(db, "topics"), {
-    ...payload,
-    createdBy: args.operatorId,
-    createdAt: serverTimestamp(),
+  const id = args.id ?? crypto.randomUUID();
+  await updateCategorySubCategories(args.categoryId, args.operatorId, (subCategories) => {
+    const parent = subCategories.find((sub) => sub.id === args.subCategoryId.trim());
+    if (!parent) throw new Error("Sub-category not found.");
+    const next = { name: args.name.trim(), description: args.description.trim() };
+    const existing = parent.topics.find((topic) => topic.id === id);
+    if (existing) Object.assign(existing, next);
+    else parent.topics.push({ id, ...next });
   });
-  return created.id;
+  return id;
 }

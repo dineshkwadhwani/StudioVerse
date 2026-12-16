@@ -4,8 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getAssignmentsForAssigneeContext, updateAssignmentStatus } from "@/services/assignment.service";
 import { getUserProfile } from "@/services/profile.service";
 import { getEvent } from "@/services/events.service";
@@ -19,6 +18,7 @@ import landingStyles from "./CoachingLandingPage.module.css";
 import dashboardStyles from "./dashboard/CoachingDashboard.module.css";
 import DetailModal, { type DetailItem } from "./DetailModal";
 import styles from "./MyActivitiesPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserRole = StudioUserRole;
 

@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { listPrograms } from "@/services/programs.service";
 import { listEvents } from "@/services/events.service";

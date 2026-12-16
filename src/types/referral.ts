@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 
 export type ReferredType = "coach" | "individual" | "company";
 export type ReferralStatus = "referred" | "reminded" | "joined";

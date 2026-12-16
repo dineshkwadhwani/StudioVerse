@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import { listPrograms } from "@/services/programs.service";
 import {
@@ -15,6 +14,7 @@ import DetailModal, { type DetailItem } from "./DetailModal";
 import TenantViewAllHeader from "./CoachingViewAllHeader";
 import landingStyles from "./CoachingLandingPage.module.css";
 import styles from "./CoachingProgramsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   config: TenantConfig;

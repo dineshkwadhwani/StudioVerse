@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState, startTransition } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import EventForm from "./EventForm";
 import styles from "./SuperAdminPortal.module.css";
-import { auth, db } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import {
   createEventFormValues,
   normalizeEventForm,
@@ -44,6 +44,7 @@ import type { LanguageRecord } from "@/services/languages.service";
 import type { CompetencyLevelOption } from "@/types/competency";
 import { getTenantCompetencyFrameworkDetails } from "@/services/tenant-competency.service";
 import { tenantAssetPath } from "@/lib/tenant/assets";
+import { auth } from "@/lib/auth/client";
 
 type TenantOption = {
   id: string;

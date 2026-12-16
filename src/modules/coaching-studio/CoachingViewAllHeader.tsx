@@ -3,8 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import { getRoleLabel, getRoleMenuItems } from "./menuConfig";
 import type { StudioUserRole } from "./menuConfig";
@@ -12,8 +11,8 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 import { useTenantSearchConfig } from "@/hooks/useTenantSearchConfig";
 import landingStyles from "./CoachingLandingPage.module.css";
 import styles from "./CoachingViewAllHeader.module.css";
-import { clearAuthSessionCookies } from "@/lib/auth/sessionCookies";
 import ProfileDropdownMenu from "@/modules/app-shell/ProfileDropdownMenu";
+import { auth, onAuthStateChanged, signOut } from "@/lib/auth/client";
 
 type ViewAllPage = "tools" | "programs" | "events";
 type UserType = "coach" | "learner";
@@ -100,7 +99,6 @@ export default function CoachingViewAllHeader({ config, currentPage, onSignInReg
     sessionStorage.removeItem("cs_uid");
     sessionStorage.removeItem("cs_role");
     sessionStorage.removeItem("cs_name");
-    clearAuthSessionCookies();
     setIsMobileMenuOpen(false);
   }
 

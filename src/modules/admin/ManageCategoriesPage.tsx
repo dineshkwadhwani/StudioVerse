@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import styles from "./ManageCategoriesPage.module.css";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import {
   EMPTY_CATEGORY_FORM,

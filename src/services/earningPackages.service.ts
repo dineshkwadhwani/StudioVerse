@@ -1,4 +1,4 @@
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs } from "@/lib/db/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "@/services/firebase";
 import type { EarningPackagesRecord } from "@/types/earningPackages";

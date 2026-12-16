@@ -8,8 +8,8 @@ import {
   query,
   type DocumentData,
   type QueryConstraint,
-} from "firebase/firestore";
-import {getDownloadURL, ref, uploadBytes} from "firebase/storage";
+} from "@/lib/db/firestore";
+import {getDownloadURL, ref, uploadBytes} from "@/lib/db/storage";
 import {httpsCallable} from "firebase/functions";
 import {db, functions, storage} from "@/services/firebase";
 import {

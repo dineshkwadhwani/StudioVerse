@@ -6,12 +6,13 @@ import type { ReactNode } from "react";
 import {
   getDoc,
   doc,
-} from "firebase/firestore";
-import { auth } from "@/services/firebase";
+} from "@/lib/db/firestore";
+
 import { db } from "@/services/firebase";
 import { useTenant } from "@/lib/tenant/context";
 import { getActiveBotHero } from "@/services/botHero.service";
 import styles from "./BotWidget.module.css";
+import { auth } from "@/lib/auth/client";
 
 type BotMode = "studio" | "professional";
 

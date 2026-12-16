@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 
 export const BOT_HERO_DURATION_UNITS = ["days", "weeks"] as const;
 export type BotHeroDurationUnit = (typeof BOT_HERO_DURATION_UNITS)[number];

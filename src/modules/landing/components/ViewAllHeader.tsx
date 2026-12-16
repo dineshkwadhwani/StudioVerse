@@ -3,8 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import { getRoleLabel, getRoleMenuItems } from "@/modules/activities/config/menuConfig";
 import type { StudioUserRole } from "@/modules/activities/config/menuConfig";
@@ -14,7 +13,7 @@ import { useTenantReferralsConfig } from "@/hooks/useTenantReferralsConfig";
 import ProfileDropdownMenu from "@/modules/app-shell/ProfileDropdownMenu";
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import styles from "./ViewAllHeader.module.css";
-import { clearAuthSessionCookies } from "@/lib/auth/sessionCookies";
+import { auth, onAuthStateChanged, signOut } from "@/lib/auth/client";
 
 type ViewAllPage = "tools" | "programs" | "events";
 type UserRole = StudioUserRole;
@@ -89,7 +88,6 @@ export default function ViewAllHeader({ config, currentPage, onSignInRegister }:
     sessionStorage.removeItem("cs_uid");
     sessionStorage.removeItem("cs_role");
     sessionStorage.removeItem("cs_name");
-    clearAuthSessionCookies();
     setIsMobileMenuOpen(false);
   }
 

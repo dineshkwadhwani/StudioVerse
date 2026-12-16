@@ -10,8 +10,8 @@ import {
   where,
   type DocumentReference,
   type QueryDocumentSnapshot,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
 import { db } from "@/services/firebase";
 import { storage } from "@/services/firebase";
 import { formatExperienceValue } from "@/lib/profile/experience";

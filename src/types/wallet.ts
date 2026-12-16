@@ -1,4 +1,4 @@
-import { Timestamp } from "firebase/firestore";
+import { Timestamp } from "@/lib/db/firestore";
 import type { WalletTransactionSource } from "@/constants/wallet";
 
 export type WalletUserType = "superadmin" | "company" | "professional" | "individual";

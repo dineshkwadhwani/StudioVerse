@@ -2,8 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { listCategories, listSubCategories, listTopics } from "@/services/categories.service";
 import {
   getUserById,
@@ -51,6 +50,7 @@ import {
   type DevelopmentPlanRecord,
 } from "@/types/development-plan";
 import styles from "./DevelopmentPlansPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   tenantConfig: TenantConfig;

@@ -10,7 +10,7 @@ import {
   serverTimestamp,
   where,
   type Timestamp,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import type {
   InvitationCreateInput,
   InvitationRecord,

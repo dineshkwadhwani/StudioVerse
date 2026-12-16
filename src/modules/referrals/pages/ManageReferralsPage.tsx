@@ -4,8 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getUserProfile } from "@/services/profile.service";
 import { createReferral, listReferralsForUser } from "@/services/referral.service";
 import type { TenantConfig } from "@/types/tenant";
@@ -15,6 +14,7 @@ import ProfileDropdownMenu from "@/modules/app-shell/ProfileDropdownMenu";
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import styles from "./ManageReferralsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserRole = StudioUserRole;
 

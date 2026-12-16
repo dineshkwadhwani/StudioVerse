@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { collection, getDocs, limit, query, where } from "firebase/firestore";
+import { collection, getDocs, limit, query, where } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 
 export type TenantStatus = "loading" | "active" | "inactive" | "not-found" | "error";

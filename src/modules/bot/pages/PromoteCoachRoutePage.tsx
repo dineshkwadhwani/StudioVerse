@@ -4,8 +4,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getUserProfile } from "@/services/profile.service";
 import type { TenantConfig } from "@/types/tenant";
 import type { StudioUserRole } from "@/modules/activities/config/menuConfig";
@@ -14,6 +13,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import referralStyles from "@/modules/referrals/pages/ManageReferralsPage.module.css";
 import PromoteCoachPage from "./PromoteCoachPage";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   tenantConfig: TenantConfig;

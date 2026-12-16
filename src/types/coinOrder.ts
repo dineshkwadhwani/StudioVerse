@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 import type { WalletUserType } from "@/types/wallet";
 
 export type CoinOrderStatus = "pending" | "completed" | "failed";

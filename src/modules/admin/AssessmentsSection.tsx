@@ -7,9 +7,9 @@ import {
   orderBy,
   query,
   where,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { auth, db, storage } from "@/services/firebase";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
+import { db, storage } from "@/services/firebase";
 import { listActivePromotionPackagesForTenant } from "@/services/promotionPackages.service";
 import { listActiveListingPackagesForTenant } from "@/services/listingPackages.service";
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
@@ -49,6 +49,7 @@ import type { LanguageRecord } from "@/services/languages.service";
 import type { CompetencyLevelOption } from "@/types/competency";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import { getTenantCompetencyFrameworkDetails } from "@/services/tenant-competency.service";
+import { auth } from "@/lib/auth/client";
 
 function getErrorMessage(error: unknown): string {
   if (typeof error !== "object" || error === null) {

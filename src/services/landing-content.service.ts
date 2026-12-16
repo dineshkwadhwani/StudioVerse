@@ -5,7 +5,7 @@ import {
   where,
   type DocumentData,
   type QueryConstraint,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import type { LandingContentItem } from "@/types/tenant";
 import { db } from "@/services/firebase";
 

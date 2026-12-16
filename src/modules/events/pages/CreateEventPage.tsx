@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import type { TenantConfig } from "@/types/tenant";
 import EventForm from "@/modules/admin/EventForm";
 import TenantViewAllHeader from "@/modules/landing/components/ViewAllHeader";
@@ -34,6 +33,7 @@ import type { ListingPackageRecord } from "@/types/listingPackage";
 import type { CategoryRecord, SubCategoryRecord } from "@/types/category";
 import type { CompetencyLevelOption } from "@/types/competency";
 import styles from "@/modules/admin/SuperAdminPortal.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type Props = {
   config: TenantConfig;

@@ -1,4 +1,4 @@
-import { auth, db } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import {
   collection,
   getDoc,
@@ -11,10 +11,11 @@ import {
   updateDoc,
   where,
   type Timestamp,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { createInvitation } from "@/services/invitations.service";
 import { getTenantMailConfig, sendInvitationEmail } from "@/services/mail.service";
 import { getTenantConfigById } from "@/tenants";
+import { auth } from "@/lib/auth/client";
 
 export type ManageUserRole = "company" | "professional" | "individual";
 

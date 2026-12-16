@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { doc, getDoc, serverTimestamp, setDoc } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import {
   createDefaultNotificationReminderDays,

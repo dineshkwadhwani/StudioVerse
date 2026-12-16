@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 import type { ProfileUserType } from "@/types/profile";
 
 export type MessageTemplateKey =

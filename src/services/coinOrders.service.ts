@@ -8,7 +8,7 @@ import {
   setDoc,
   updateDoc,
   where,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import type { CoinOrderRecord, CoinOrderStatus } from "@/types/coinOrder";
 import type { WalletUserType } from "@/types/wallet";

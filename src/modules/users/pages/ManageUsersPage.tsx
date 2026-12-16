@@ -4,8 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getUserProfile } from "@/services/profile.service";
 import { calculateEngagementIndex, type EngagementIndexResult } from "@/services/engagement-index.service";
 import {
@@ -23,6 +22,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import styles from "./ManageUsersPage.module.css";
 import { pluralize } from "@/lib/pluralize";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserRole = "company" | "professional" | "individual" | "superadmin";
 

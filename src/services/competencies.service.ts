@@ -1,4 +1,4 @@
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "@/services/firebase";
 import type { CompetencyRecord, CompetencyLevelRecord } from "@/types/competency";

@@ -2,14 +2,16 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import AuthWizard from "@/modules/auth/components/AuthWizard";
+import { useState } from "react";
+import LoginRegisterModal from "@/modules/auth/components/LoginRegisterModal";
 import { useTenant } from "@/lib/tenant/context";
 
 type Props = Record<string, never>;
 
 export default function AuthPage({}: Props) {
   const tenantConfig = useTenant();
-  
+  const [modalOpen, setModalOpen] = useState(true);
+
   return (
     <main
       style={{
@@ -53,9 +55,16 @@ export default function AuthPage({}: Props) {
         >
           <h1 style={{ margin: 0, color: "#133a56" }}>Sign In / Register</h1>
           <p style={{ color: "#4d6e86", marginTop: 8 }}>
-            Verify your mobile number, complete your profile, and continue to your dashboard.
+            Verify your email, complete your profile, and continue to your dashboard.
           </p>
-          <AuthWizard />
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            style={{ marginTop: 16, padding: "12px 20px", borderRadius: 12, border: "none", background: "#1f5c9c", color: "#fff", fontWeight: 700, cursor: "pointer" }}
+          >
+            Continue with email
+          </button>
+          <LoginRegisterModal isOpen={modalOpen} onClose={() => setModalOpen(false)} />
         </section>
       </div>
     </main>

@@ -7,8 +7,8 @@ import {
   serverTimestamp,
   where,
   writeBatch,
-} from "firebase/firestore";
-import { db, auth } from "@/services/firebase";
+} from "@/lib/db/firestore";
+import { db } from "@/services/firebase";
 import {
   listDevelopmentRecommendations,
   syncDevelopmentPlanItemAssignmentStatus,
@@ -24,6 +24,7 @@ import type {
 import type { AssignmentRecord } from "@/types/assignment";
 import type { CompetencyLevelValue } from "@/types/competency";
 import type { DevelopmentPlanRecommendationRecord } from "@/types/development-plan";
+import { auth } from "@/lib/auth/client";
 
 export type AssessmentLaunchPayload = {
   assignment: AssignmentRecord;

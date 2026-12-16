@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import styles from "./SuperAdminPortal.module.css";
 import { db } from "@/services/firebase";
 import { approveCoinRequest, denyCoinRequest } from "@/services/wallet.service";

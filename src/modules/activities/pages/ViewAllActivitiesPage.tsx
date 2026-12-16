@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs } from "@/lib/db/firestore";
 import type { TenantConfig } from "@/types/tenant";
 import type { ProgramRecord } from "@/types/program";
 import type { EventRecord } from "@/types/event";
 import type { AssessmentRecord } from "@/types/assessment";
 import type { ActivityType } from "@/types/assignment";
-import { auth, db } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import { listPrograms } from "@/services/programs.service";
 import { listEvents } from "@/services/events.service";
 import TenantViewAllHeader from "@/modules/landing/components/ViewAllHeader";
@@ -16,6 +16,7 @@ import DetailModal from "@/modules/activities/components/DetailModal";
 import type { DetailItem } from "@/modules/activities/components/DetailModal";
 import shellStyles from "@/modules/resources/pages/ManageResourcesPage.module.css";
 import styles from "./AssignActivitiesPage.module.css";
+import { auth } from "@/lib/auth/client";
 
 type ResourceTab = "programs" | "events" | "assessments";
 

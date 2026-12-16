@@ -9,7 +9,7 @@ import {
   updateDoc,
   where,
   writeBatch,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { sendNotificationEmail } from "@/services/notification.service";
 import {

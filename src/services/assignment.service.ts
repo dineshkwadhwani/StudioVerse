@@ -9,9 +9,9 @@ import {
   setDoc,
   serverTimestamp,
   updateDoc,
-} from "firebase/firestore";
-import type { WithFieldValue } from "firebase/firestore";
-import { auth, db } from "@/services/firebase";
+} from "@/lib/db/firestore";
+import type { WithFieldValue } from "@/lib/db/firestore";
+import { db } from "@/services/firebase";
 import type { AssignmentRecord, UserSearchResult, ActivityType } from "@/types/assignment";
 import type { AssignmentStatus } from "@/types/assignment";
 import { getWalletForUserContext } from "@/services/wallet.service";
@@ -19,6 +19,7 @@ import { getCohortAssignmentPayload } from "@/services/cohorts.service";
 import { syncDevelopmentPlanItemAssignmentStatus } from "@/services/development-plans.service";
 import { resolveUserNotificationRecipient, sendNotificationEmail } from "@/services/notification.service";
 import type { CohortCreatorRole } from "@/types/cohort";
+import { auth } from "@/lib/auth/client";
 
 type AssignmentWriteData = WithFieldValue<Omit<AssignmentRecord, "id">>;
 

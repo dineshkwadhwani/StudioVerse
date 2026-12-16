@@ -1,4 +1,4 @@
-import { Timestamp } from "firebase/firestore";
+import { Timestamp } from "@/lib/db/firestore";
 
 export type AssessmentRenderStyle =
   | "forced-trade-off"

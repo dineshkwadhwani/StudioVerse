@@ -3,7 +3,7 @@
  * Used by Manage Assessments pages to show user-appropriate assessments
  */
 
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { getUserById, listManagedUsersForCompany } from "@/services/manage-users.service";
 import type { AssessmentRecord } from "@/types/assessment";

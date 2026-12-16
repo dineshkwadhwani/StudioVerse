@@ -1,4 +1,5 @@
-import { auth } from "@/services/firebase";
+import { auth } from "@/lib/auth/client";
+
 
 export type DirectSuperadminStatus = "active" | "inactive";
 

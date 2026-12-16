@@ -1,4 +1,4 @@
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { getTenantConfigById } from "@/tenants";
 import type { ActivityType } from "@/types/assignment";

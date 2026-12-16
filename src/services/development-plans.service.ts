@@ -7,7 +7,7 @@ import {
   getDocs,
   serverTimestamp,
   setDoc,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import type { AssignmentStatus } from "@/types/assignment";
 import {

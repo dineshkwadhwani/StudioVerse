@@ -8,8 +8,8 @@ import {
   serverTimestamp,
   setDoc,
   where,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
 import { db, storage } from "@/services/firebase";
 import type { CoinPackageFormValues, CoinPackageRecord, CoinPackageStatus } from "@/types/coinPackage";
 

@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase/firestore";
+import type { Timestamp } from "@/lib/db/firestore";
 
 export type ActivityType = "program" | "event" | "assessment";
 export type AssignmentStatus = "assigned" | "registered" | "recommended" | "in_progress" | "completed" | "cancelled";

@@ -1,10 +1,10 @@
 'use client';
-import { auth } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import { useMemo } from "react";
 
 export default function TestPage() {
   const status = useMemo(
-    () => (auth ? "✅ Firebase Connected Successfully!" : "❌ Connection Failed."),
+    () => (db ? "✅ Firebase Connected Successfully!" : "❌ Connection Failed."),
     []
   );
 

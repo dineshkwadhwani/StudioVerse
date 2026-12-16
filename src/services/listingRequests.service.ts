@@ -10,7 +10,7 @@ import {
   updateDoc,
   where,
   type DocumentData,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { sendNotificationToUser } from "@/services/notification.service";
 import { buildWalletId } from "@/services/wallet.service";

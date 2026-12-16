@@ -12,9 +12,9 @@ import {
   limit,
   type QuerySnapshot,
   type QueryDocumentSnapshot,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { httpsCallable } from "firebase/functions";
-import { auth, db } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import { sendAdminAlertToMasterSuperadmin, sendNotificationToUser, sendNotificationEmail } from "@/services/notification.service";
 import { functions } from "@/services/firebase";
 import { isRedeemableSource, PROFILE_COMPLETION_REWARD_COINS, type WalletTransactionSource } from "@/constants/wallet";
@@ -30,6 +30,7 @@ import type {
   CoinRequestFormValues,
 } from "@/types/coinRequest";
 import type { CashoutConfig, CashoutRequest } from "@/types/cashoutRequest";
+import { auth } from "@/lib/auth/client";
 
 type AdminSelectableUser = {
   id: string;

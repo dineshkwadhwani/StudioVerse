@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { auth } from "@/services/firebase";
+
 import { getCoinRequestsForCompanyContext, approveCoinRequest, denyCoinRequest } from "@/services/wallet.service";
 import type { CoinRequest } from "@/types/coinRequest";
 import styles from "../pages/ManageWalletPage.module.css";
+import { auth } from "@/lib/auth/client";
 
 type CoinRequestsModalProps = {
   companyIds: string[];

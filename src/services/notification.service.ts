@@ -8,7 +8,7 @@ import {
   query,
   serverTimestamp,
   where,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { type NotificationCategory } from "@/constants/notifications";
 import { getTenantMailConfig, sendTenantEmail } from "@/services/mail.service";

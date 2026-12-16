@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TENANT_CONFIGS } from "@/tenants";
-import {
-  isTenantRootPath,
-  resolveTenantByHost,
-} from "@/lib/tenant/routing";
+import { resolveProxyAuth } from "@/lib/supabase/proxy";
+import type { StudioRole } from "@/lib/auth/types";
+import { resolveTenantByHost } from "@/lib/tenant/routing";
 
 const STATIC_FILE_EXTENSIONS = [
   ".css",
@@ -25,8 +24,6 @@ const STATIC_FILE_EXTENSIONS = [
 ];
 
 const GLOBAL_PATH_PREFIXES = ["/admin"] as const;
-
-type StudioRole = "company" | "professional" | "individual" | "superadmin";
 
 const TENANT_IDS = new Set(TENANT_CONFIGS.map((tenant) => tenant.id));
 
@@ -76,20 +73,16 @@ function resolveProtectedRoute(pathname: string): { tenantId: string; routeKey: 
   return { tenantId, routeKey };
 }
 
-function isStudioRole(value: string | undefined): value is StudioRole {
-  return value === "company" || value === "professional" || value === "individual" || value === "superadmin";
-}
-
 function redirectTo(request: NextRequest, pathname: string): NextResponse {
   const url = request.nextUrl.clone();
   url.pathname = pathname;
   return NextResponse.redirect(url);
 }
 
-export function proxy(request: NextRequest): NextResponse {
+export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
 
-  if (shouldBypass(pathname) || isTenantRootPath(pathname) || isGlobalPath(pathname)) {
+  if (shouldBypass(pathname) || isGlobalPath(pathname)) {
     return NextResponse.next();
   }
 
@@ -98,39 +91,41 @@ export function proxy(request: NextRequest): NextResponse {
   const tenantId = tenant?.id ?? null;
   const effectivePath = getEffectivePath(pathname, tenantId);
   const protectedRoute = resolveProtectedRoute(effectivePath);
+  let finalize: <T extends NextResponse>(response: T) => T = (response) => response;
 
   if (protectedRoute) {
-    const roleCookie = request.cookies.get("cs_role")?.value;
-    const role = isStudioRole(roleCookie) ? roleCookie : null;
+    const { role, applyCookies } = await resolveProxyAuth(request);
 
     if (!role) {
-      return redirectTo(request, `/${protectedRoute.tenantId}/auth`);
+      return applyCookies(redirectTo(request, `/${protectedRoute.tenantId}/auth`));
     }
 
     const allowedRoles = PROTECTED_ROUTE_RULES[protectedRoute.routeKey];
     if (!allowedRoles.includes(role)) {
-      return redirectTo(request, `/${protectedRoute.tenantId}/dashboard`);
+      return applyCookies(redirectTo(request, `/${protectedRoute.tenantId}/dashboard`));
     }
+
+    finalize = applyCookies;
   }
 
   if (!tenant) {
-    return NextResponse.next();
+    return finalize(NextResponse.next());
   }
 
   if (pathname === "/") {
     const url = request.nextUrl.clone();
     url.pathname = `/${tenant.id}`;
-    return NextResponse.rewrite(url);
+    return finalize(NextResponse.rewrite(url));
   }
 
   // Domain-resolved tenant: rewrite ALL paths that are not already tenant-prefixed
   if (!pathname.startsWith(`/${tenant.id}/`) && pathname !== `/${tenant.id}`) {
     const url = request.nextUrl.clone();
     url.pathname = `/${tenant.id}${pathname}`;
-    return NextResponse.rewrite(url);
+    return finalize(NextResponse.rewrite(url));
   }
 
-  return NextResponse.next();
+  return finalize(NextResponse.next());
 }
 
 export const config = {

@@ -4,8 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getUserProfile } from "@/services/profile.service";
 import { getUserById } from "@/services/manage-users.service";
 import {
@@ -26,6 +25,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import styles from "./ManageWalletPage.module.css";
 import CoinRequestsModal from "@/modules/wallet/components/CoinRequestsModal";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type UserRole = StudioUserRole;
 

@@ -9,7 +9,7 @@ import {
   where,
   type DocumentData,
   type QueryConstraint,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 
 export const DEFAULT_AUDIT_ACTION_TYPES = [

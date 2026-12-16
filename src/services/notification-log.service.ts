@@ -6,7 +6,7 @@ import {
   where,
   type DocumentData,
   type QueryConstraint,
-} from "firebase/firestore";
+} from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import { type NotificationCategory } from "@/constants/notifications";
 import type { NotificationDeliveryStatus } from "@/types/notification.types";

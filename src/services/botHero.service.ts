@@ -12,9 +12,9 @@ import {
   updateDoc,
   where,
   orderBy,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { auth, db, storage } from "@/services/firebase";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
+import { db, storage } from "@/services/firebase";
 import { sendAdminAlertToMasterSuperadmin, sendNotificationToUser } from "@/services/notification.service";
 import {
   BOT_HERO_DURATION_UNITS,
@@ -24,6 +24,7 @@ import {
   type BotHeroRequestRecord,
   type BotHeroRequestStatus,
 } from "@/types/botHero";
+import { auth } from "@/lib/auth/client";
 
 const PACKAGES_COLLECTION = "botHeroPackages";
 const REQUESTS_COLLECTION = "botHeroRequests";

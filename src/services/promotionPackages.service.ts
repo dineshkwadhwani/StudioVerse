@@ -6,8 +6,8 @@ import {
   Timestamp,
   serverTimestamp,
   setDoc,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
 import { db, storage } from "@/services/firebase";
 import {
   PROMOTION_DURATION_UNIT_LABELS,

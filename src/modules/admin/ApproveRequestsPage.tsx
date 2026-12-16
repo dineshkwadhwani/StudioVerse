@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "@/lib/db/firestore";
 import styles from "./ManageEarningPackagesPage.module.css";
 import { db } from "@/services/firebase";
 import { listPromotionRequests } from "@/services/programPromotionRequests.service";

@@ -3,14 +3,13 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useMemo, useRef, useState, useEffect } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs } from "@/lib/db/firestore";
 import type { TenantConfig } from "@/types/tenant";
 import type { EventType } from "@/types/event";
 import type { AssessmentRecord } from "@/types/assessment";
 import { listPrograms } from "@/services/programs.service";
 import { listEvents, listLandingPageEvents } from "@/services/events.service";
-import { auth, db } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import { getRoleLabel, getRoleMenuItems } from "./menuConfig";
 import type { StudioUserRole } from "./menuConfig";
 import { useClickOutside } from "@/hooks/useClickOutside";
@@ -21,6 +20,7 @@ import { truncateWords, useCarousel, useItemsPerView } from "./useCarousel";
 import LoginRegisterModal from "@/modules/auth/components/LoginRegisterModal";
 import DetailModal, { type DetailItem } from "./DetailModal";
 import ProfileDropdownMenu from "@/modules/app-shell/ProfileDropdownMenu";
+import { auth, onAuthStateChanged, signOut } from "@/lib/auth/client";
 
 type Props = {
   config: TenantConfig;

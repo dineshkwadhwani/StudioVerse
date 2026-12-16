@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import styles from "./ManageOrdersSection.module.css";
 import { listAllCoinOrders } from "@/services/coinOrders.service";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
 import type { CoinOrderRecord, CoinOrderStatus } from "@/types/coinOrder";
 

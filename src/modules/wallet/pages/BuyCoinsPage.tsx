@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "@/services/firebase";
+
 import { getUserById } from "@/services/manage-users.service";
 import { listActiveCoinPackages } from "@/services/coinPackages.service";
 import { createCoinOrder, updateCoinOrderStatus } from "@/services/coinOrders.service";
@@ -17,6 +16,7 @@ import ViewAllHeader from "@/modules/landing/components/ViewAllHeader";
 import LocalCheckoutOverlay from "@/modules/wallet/components/LocalCheckoutOverlay";
 import styles from "./ManageWalletPage.module.css";
 import buyStyles from "./BuyCoinsPage.module.css";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 type BuyCoinsPageProps = {
   tenantConfig: TenantConfig;

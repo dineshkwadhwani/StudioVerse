@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
-import { auth, db } from "@/services/firebase";
+import { doc, getDoc } from "@/lib/db/firestore";
+import { db } from "@/services/firebase";
 import { getUserById } from "@/services/manage-users.service";
 import { getUserProfile } from "@/services/profile.service";
 import { requestCoins } from "@/services/wallet.service";
 import type { TenantConfig } from "@/types/tenant";
+import { auth, onAuthStateChanged } from "@/lib/auth/client";
 
 
 type RequestCoinsPageProps = {

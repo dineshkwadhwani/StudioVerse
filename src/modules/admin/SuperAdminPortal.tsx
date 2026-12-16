@@ -3,14 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import {
-  ConfirmationResult,
-  RecaptchaVerifier,
-  onAuthStateChanged,
-  signInWithPhoneNumber,
-  signOut,
-  type User,
-} from "firebase/auth";
+import { auth, onAuthStateChanged, signOut, type AuthUser } from "@/lib/auth/client";
+import { bootstrapSession, isValidEmail, sendEmailOtp, verifyEmailOtp } from "@/services/auth.service";
 import {
   Timestamp,
   addDoc,
@@ -25,14 +19,10 @@ import {
   setDoc,
   updateDoc,
   where,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { auth, db, storage } from "@/services/firebase";
-import {
-  MASTER_SUPERADMIN,
-  MASTER_SUPERADMIN_PHONE_E164,
-  normalizePhone,
-} from "./masterData";
+} from "@/lib/db/firestore";
+import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
+import { db, storage } from "@/services/firebase";
+import { normalizePhone } from "./masterData";
 import ProgramsSection from "./ProgramsSection";
 import EventsSection from "./EventsSection";
 import AssessmentsSection from "./AssessmentsSection";
@@ -554,85 +544,29 @@ const EMPTY_DASHBOARD_STATS: DashboardStats = {
   cashoutCredits: 0,
 };
 
-async function ensureSuperadminProfile(firebaseUser: User): Promise<AppUser> {
-  const userRef = doc(db, "users", firebaseUser.uid);
-  const userSnap = await getDoc(userRef);
-  const phoneE164 = normalizePhone(firebaseUser.phoneNumber ?? "");
-
-  if (userSnap.exists()) {
-    const existing = userSnap.data() as Omit<AppUser, "id">;
-    if (existing.userType !== "superadmin") {
-      throw new Error("This account is not a superadmin.");
-    }
-    if (existing.status !== "active") {
-      throw new Error("This superadmin account is inactive.");
-    }
-
-    return { id: userSnap.id, ...existing };
+async function ensureSuperadminProfile(authUser: AuthUser): Promise<AppUser> {
+  const result = await bootstrapSession("platform");
+  if (result.status !== "ok" || result.profile.role !== "superadmin") {
+    throw new Error("No active superadmin registration found for this email.");
   }
-
-  if (phoneE164 === MASTER_SUPERADMIN_PHONE_E164) {
-    const seedRecord = {
-      uid: firebaseUser.uid,
-      fullName: MASTER_SUPERADMIN.fullName,
-      email: MASTER_SUPERADMIN.email,
-      phoneE164: MASTER_SUPERADMIN_PHONE_E164,
-      userType: "superadmin" as const,
-      status: "active" as const,
-      tenantId: "platform",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    await setDoc(userRef, seedRecord);
-
-    return {
-      id: firebaseUser.uid,
-      ...seedRecord,
-      createdAt: Timestamp.now(),
-      updatedAt: Timestamp.now(),
-    };
-  }
-
-  const superadminByPhone = query(
-    collection(db, "users"),
-    where("userType", "==", "superadmin"),
-    where("phoneE164", "==", phoneE164),
-    where("status", "==", "active"),
-    limit(1)
-  );
-
-  const matching = await getDocs(superadminByPhone);
-  if (matching.empty) {
-    throw new Error("No active superadmin registration found for this phone number.");
-  }
-
-  const matchedDoc = matching.docs[0];
-  const matchedData = matchedDoc.data() as Omit<AppUser, "id">;
-
-  await setDoc(
-    userRef,
-    {
-      ...matchedData,
-      uid: firebaseUser.uid,
-      updatedAt: serverTimestamp(),
-      createdAt: matchedData.createdAt ?? serverTimestamp(),
-    },
-    { merge: true }
-  );
 
   return {
-    id: firebaseUser.uid,
-    ...matchedData,
-    uid: firebaseUser.uid,
+    id: authUser.uid,
+    uid: authUser.uid,
+    fullName: result.profile.name,
+    email: result.profile.email,
+    phoneE164: result.profile.phone,
+    userType: "superadmin",
+    status: "active",
+    tenantId: result.profile.tenantId,
   };
 }
 
 export default function SuperAdminPortal() {
-  const [phone, setPhone] = useState("");
+  const [loginEmail, setLoginEmail] = useState("");
   const [otp, setOtp] = useState("");
-  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
-  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [otpSent, setOtpSent] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<AppUser | null>(null);
   const [authError, setAuthError] = useState("");
   const [info, setInfo] = useState("");
@@ -671,7 +605,6 @@ export default function SuperAdminPortal() {
   const [checklistForm, setChecklistForm] = useState<TenantFormState["activationChecklist"]>(toActivationChecklist());
   const [checklistAutoLoading, setChecklistAutoLoading] = useState(false);
 
-  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useClickOutside(menuRef, () => setMenuOpen(false), menuOpen);
@@ -849,26 +782,6 @@ export default function SuperAdminPortal() {
   }, []);
 
   useEffect(() => {
-    if (authUser || recaptchaRef.current || typeof window === "undefined") {
-      return;
-    }
-
-    try {
-      recaptchaRef.current = new RecaptchaVerifier(auth, "superadmin-recaptcha", {
-        size: "normal",
-      });
-      recaptchaRef.current.render();
-    } catch {
-      setAuthError("Could not initialize OTP challenge.");
-    }
-
-    return () => {
-      recaptchaRef.current?.clear();
-      recaptchaRef.current = null;
-    };
-  }, [authUser]);
-
-  useEffect(() => {
     if (!profile || activeMenu !== "dashboard") {
       return;
     }
@@ -973,26 +886,20 @@ export default function SuperAdminPortal() {
     }, [tenantModalOpen, userModalOpen]);
 
   async function sendOtp() {
-    if (!recaptchaRef.current) {
-      setAuthError("OTP challenge is not ready. Reload this page once.");
-      return;
-    }
-
     setBusy(true);
     setAuthError("");
     setInfo("");
 
     try {
-      const normalized = normalizePhone(phone);
-      if (!normalized.startsWith("+") || normalized.length < 12) {
-        throw new Error("Please enter a valid mobile number.");
+      if (!isValidEmail(loginEmail)) {
+        throw new Error("Please enter a valid email address.");
       }
 
-      const result = await signInWithPhoneNumber(auth, normalized, recaptchaRef.current);
-      setConfirmation(result);
-      setInfo("OTP sent. Enter the verification code to continue.");
+      await sendEmailOtp(loginEmail);
+      setOtpSent(true);
+      setInfo("We emailed you a 6-digit code. Enter it to continue.");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to send OTP.";
+      const message = error instanceof Error ? error.message : "Failed to send code.";
       setAuthError(message);
     } finally {
       setBusy(false);
@@ -1000,8 +907,8 @@ export default function SuperAdminPortal() {
   }
 
   async function verifyOtp() {
-    if (!confirmation) {
-      setAuthError("Request OTP first.");
+    if (!otpSent) {
+      setAuthError("Request a code first.");
       return;
     }
 
@@ -1010,10 +917,10 @@ export default function SuperAdminPortal() {
     setInfo("");
 
     try {
-      await confirmation.confirm(otp);
-      setInfo("OTP verified successfully.");
+      await verifyEmailOtp(loginEmail, otp);
+      setInfo("Code verified successfully.");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid OTP.";
+      const message = error instanceof Error ? error.message : "Invalid code.";
       setAuthError(message);
     } finally {
       setBusy(false);
@@ -1881,24 +1788,23 @@ export default function SuperAdminPortal() {
       <main className={styles.page}>
         <section className={styles.authCard}>
           <h1 className={styles.title}>Superadmin Login</h1>
-          <p className={styles.subtitle}>Use mobile OTP authentication to access StudioVerse admin controls.</p>
+          <p className={styles.subtitle}>Use email OTP authentication to access StudioVerse admin controls.</p>
 
-          <label className={styles.label} htmlFor="mobile-number">
-            Mobile Number
+          <label className={styles.label} htmlFor="admin-email">
+            Email Address
           </label>
           <input
-            id="mobile-number"
+            id="admin-email"
+            type="email"
             className={styles.input}
-            placeholder="Enter mobile number"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
+            placeholder="Enter your email"
+            value={loginEmail}
+            onChange={(event) => setLoginEmail(event.target.value)}
           />
-
-          <div id="superadmin-recaptcha" />
 
           <div className={styles.actions}>
             <button type="button" className={styles.button} onClick={sendOtp} disabled={busy}>
-              {busy ? "Sending..." : "Send OTP"}
+              {busy ? "Sending..." : "Send Code"}
             </button>
           </div>
 
@@ -1908,14 +1814,16 @@ export default function SuperAdminPortal() {
           <input
             id="otp"
             className={styles.input}
-            placeholder="Enter OTP"
+            placeholder="Enter 6-digit code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
             value={otp}
-            onChange={(event) => setOtp(event.target.value)}
+            onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
           />
 
           <div className={styles.actions}>
-            <button type="button" className={styles.button} onClick={verifyOtp} disabled={busy || !confirmation}>
-              {busy ? "Verifying..." : "Verify OTP"}
+            <button type="button" className={styles.button} onClick={verifyOtp} disabled={busy || !otpSent}>
+              {busy ? "Verifying..." : "Verify Code"}
             </button>
           </div>
 

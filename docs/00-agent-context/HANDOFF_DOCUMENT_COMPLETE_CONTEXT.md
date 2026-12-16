@@ -4,15 +4,25 @@ Snapshot for a new engineer or agent. Code is truth; see [CODEBASE_CONTEXT.md](C
 
 ## Next-thread handoff
 
-**Snapshot: 16 December 2026.** The user wants to address the outstanding findings **one at a time**. No finding has been remediated as part of the documentation work. Ask which item to tackle if the user has not selected one; G-01 (wallet policies) and G-02 (mail endpoint) were suggested as the first priorities.
+**Snapshot: 17 December 2026.** The user wants to move on to other work quickly and revisit legacy-record reconciliation and real cashout payouts later. Both are recorded as P0 items 11–12 in [TODO.md](../04-technical-stories/markdown/TODO.md).
 
-- The persistent backlog is [TODO.md](../04-technical-stories/markdown/TODO.md), including the G-01–G-35 findings register. Session SQL todos were also created, but they are session-scoped; use the Markdown register in a new thread.
-- The [security audit](../06-quality-testing/markdown/RULES_AUDIT_2026-12.md) records reported permissive wallet and tenant policies, unauthenticated endpoints, exposed diagnostic routes and client-side money flows. Treat findings and suggested fixes as leads to verify against current code and deployed configuration, not as proof of the current production state. Rotate the previously exposed Resend key and check deployment configuration; do not print or store secrets.
-- The documentation refresh covers architecture, product epics E0–E24, technical stories T0–T6, deployment and testing. Historical material is under [`_archive`](../_archive/pre-supabase-2026-12/). The original executive document was not successfully snapshotted during the refresh and may need recovery from Git history.
-- Outstanding documentation checks include the Razorpay environment-variable naming, auth-flow details, database specification and test-case counts; see G-28, G-29 and G-33–G-35 in the backlog. The prior pass checked Markdown links but did not independently verify every generated document or run application tests.
-- Tenant creation's competency-framework dropdown and save flow were changed but the user has not confirmed the final behavior. The form may appear blank if a framework is selected before entering a tenant ID (G-24). Reproduce and verify before changing it.
-- Before this handoff edit, the worktree was clean on `main` at commit `5b5380c` (`updated documentation`). Check Git status and history again in the new thread; do not assume earlier changes remain uncommitted.
-- Do not assume a local dev server is still running, or that migration, dashboard settings, cutover, or production security have been verified since this snapshot.
+### Studio identity and isolation
+
+- One email has one Supabase Auth identity and one shared `users` profile. Each studio has its own `tenant_memberships` row for role, status and associations; wallets, transactions, assessment attempts and reports are studio-scoped. The original `users.tenant_id` and role are legacy fields, not the membership authority.
+- Registration, invitation claiming, sign-in, session/proxy handling and trusted function dispatch use the selected active membership. Client requests carry `X-Studio-Id`; RLS checks the selected studio and membership rather than trusting the header alone. Superadmins remain global and use `/admin`.
+- Managed-user invitations can associate an existing studio member or create a pending invitation. Delivery status is surfaced; a pending invitation remains if delivery fails, and reusing it does **not** resend the email. No real invitations or payments were sent during validation.
+- Wallet, assignment, promotion/listing, Bot Hero and development-plan financial mutations use trusted server functions. Superadmin membership edits and cohort saves use scoped trusted operations; private program/event reads are restricted. See [AUTH_AND_ACCESS.md](../01-architecture/AUTH_AND_ACCESS.md) and [API_AND_SERVER_FUNCTIONS_REFERENCE.md](../01-architecture/API_AND_SERVER_FUNCTIONS_REFERENCE.md).
+- Migrations `20260101000009`–`20260101000015` were applied to the user-designated **test database only** and the generated DB schema was refreshed. They cover memberships, cohort/invitation linking, RLS, atomic shim updates, admin membership edits, treasury/refund accounting and private catalog reads. Do not blindly reapply them to that database. Production migration and deployment were not performed or verified in this session.
+- By the user's explicit request, 13 non-superadmin test accounts and authorized linked records were deleted earlier; the superadmin was retained. Re-create users through invitations when ready. Do not repeat deletion without explicit authorization.
+
+### Verification and remaining work
+
+- Synthetic end-to-end checks verified one identity with different studio roles, separate wallets/transactions/assessment attempts and reports, cross-user and cross-studio denial, and creation and isolation of a private Training Studio program. Synthetic records were removed and cleanup verified. The Training Studio landing URL returned HTTP 200.
+- `npx tsc --noEmit`, `npm run build` and `npm run test:unit` passed; the final unit run had 226 passing tests and 21 DB tests skipped by default. The 21 database tests were run separately as rollback-only migration checks before their respective migrations were applied and passed. Some migration tests assume an unapplied baseline; do not rerun them blindly against the already-migrated test database.
+- Full `npm test` did not pass: seven legacy Firestore rules suites require an unavailable emulator. These are legacy tests, not the Supabase RLS checks above.
+- Before production, reconcile legacy pending cohort-invitation links and historical treasury utilization; cashout approval currently queues a placeholder, not a real payout. Existing legacy role/status consumers, remaining access paths and real email/payment workflows still need verification. See the [backlog](../04-technical-stories/markdown/TODO.md) and [security audit](../06-quality-testing/markdown/RULES_AUDIT_2026-12.md); older audit findings may now be partially addressed in test and must be checked against current code and deployed configuration.
+- Tenant creation's competency-framework dropdown and save flow were changed earlier but the final behavior has not been confirmed by the user; see G-24. The original executive document was not successfully snapshotted during the documentation refresh and may need recovery from Git history.
+- Before this handoff edit, `main` was clean and aligned with `origin/main` at `241eafc` (`added single email multi tenant inplementation`). Check Git status, deployment state and the local server again in a new thread; do not assume this snapshot remains current.
 
 ## 1. Product
 
@@ -28,7 +38,7 @@ Firebase → Supabase, phases 0–6 complete:
 | 3 | Email OTP auth (Resend SMTP on `thestudioverse.in`), later password login |
 | 4 | Firestore-compatible shim in `src/lib/db/*` so services stayed unchanged |
 | 5 | Server functions at `/api/fn/[name]` (wallets, messaging, content, admin), Postgres trigger for treasury returns |
-| 6 | Idempotent ETL `scripts/migrate-firestore.mts`: 13 users, 14 wallets, 29 transactions, 67 storage objects, 0 Firebase URLs left |
+| 6 | Historical ETL `scripts/migrate-firestore.mts`: 13 users, 14 wallets, 29 transactions, 67 storage objects, 0 Firebase URLs left. These are historical counts, not current test-database counts. |
 
 Post-migration fixes: Supabase image host in `next.config.ts`; OTP accepts 6–8 digits; studio login directs superadmins to `/admin` via a link; password + forgot-password flows; tenants `tenantId`/`tenantName` aliasing and `tenants.data jsonb` (migration 08); competency templates moved to `src/config/competency-templates.ts` with seed-on-save in the tenant form.
 

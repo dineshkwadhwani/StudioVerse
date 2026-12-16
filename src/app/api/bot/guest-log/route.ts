@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { adminDb } from "@/lib/firebase-admin";
+import { adminDb } from "@/server/db";
+import { doc, serverTimestamp } from "@/lib/db/firestore";
 import { consumeRateLimit } from "@/lib/rate-limit";
 
 type GuestLogCategory = "coaching-studio" | "training-studio" | "recruitment-studio" | "general";
@@ -60,8 +60,8 @@ export async function POST(req: NextRequest) {
 
     // Validate tenantId against the tenants collection before writing.
     // This prevents arbitrary tenantId injection from external callers.
-    const tenantSnap = await adminDb.collection("tenants").doc(tenantId).get();
-    if (!tenantSnap.exists) {
+    const tenantSnap = await adminDb.getDoc(doc({}, "tenants", tenantId));
+    if (!tenantSnap.exists()) {
       return NextResponse.json({ error: "Invalid tenant." }, { status: 400, headers: rateLimit.headers });
     }
 
@@ -74,12 +74,12 @@ export async function POST(req: NextRequest) {
       createdAt: nowIso,
     };
 
-    const logRef = adminDb.collection("guestLogs").doc(logId);
+    const logRef = doc({}, "guestLogs", logId);
 
-    await adminDb.runTransaction(async (tx) => {
+    await adminDb.runTransaction({}, async (tx) => {
       const snap = await tx.get(logRef);
 
-      if (!snap.exists) {
+      if (!snap.exists()) {
         tx.set(logRef, {
           tenantId,
           botName,
@@ -90,9 +90,9 @@ export async function POST(req: NextRequest) {
           date: nowIso,
           conversation: [entry],
           conversationCount: 1,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-          lastConversationAt: FieldValue.serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lastConversationAt: serverTimestamp(),
         });
         return;
       }
@@ -114,8 +114,8 @@ export async function POST(req: NextRequest) {
         date: nowIso,
         conversation: nextConversation,
         conversationCount: nextConversation.length,
-        updatedAt: FieldValue.serverTimestamp(),
-        lastConversationAt: FieldValue.serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lastConversationAt: serverTimestamp(),
       });
     });
 

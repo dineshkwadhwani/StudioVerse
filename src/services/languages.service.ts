@@ -1,5 +1,5 @@
 import { collection, getDocs } from "@/lib/db/firestore";
-import { httpsCallable } from "firebase/functions";
+import { httpsCallable } from "@/lib/db/functions";
 import { db, functions } from "@/services/firebase";
 
 export interface LanguageRecord {

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "@/lib/firebase-admin";
+import { requireAuthUser } from "@/lib/auth/server";
+import { adminDb } from "@/server/db";
+import { deleteAuthUser, ensureAuthUserByEmail } from "@/server/auth-admin";
+import { collection, doc, limit, query, serverTimestamp, where } from "@/lib/db/firestore";
 import { getTenantDisplayName, resolveTemplateForTenant } from "@/lib/notifications/templateResolver";
 
 type AppUserType = "company" | "professional" | "individual";
@@ -11,7 +13,7 @@ type CreateScopedUserBody = {
   firstName: string;
   lastName: string;
   email: string;
-  phoneE164: string;
+  phoneE164?: string;
   coachProfessionalId?: string;
 };
 
@@ -38,8 +40,8 @@ type UserDoc = {
   assignmentEligible?: boolean;
   mandatoryProfileCompleted?: boolean;
   profileCompletionPercent?: number;
-  createdAt?: FieldValue;
-  updatedAt?: FieldValue;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 };
 
 type ResolvedCompanyScope = {
@@ -58,6 +60,9 @@ function normalizeEmail(value: string): string {
 function normalizePhone(value: string): string {
   const trimmed = value.trim();
   const digits = trimmed.replace(/\D/g, "");
+  if (!digits) {
+    return "";
+  }
   if (trimmed.startsWith("+")) {
     return `+${digits}`;
   }
@@ -99,7 +104,7 @@ async function logNotificationEvent(args: {
   metadata?: Record<string, unknown>;
 }): Promise<void> {
   try {
-    const docRef = await adminDb.collection("notificationLogs").add({
+    await adminDb.addDoc(collection({}, "notificationLogs"), {
       tenantId: args.tenantId,
       notificationType: args.notificationType,
       recipientEmail: args.recipientEmail,
@@ -108,15 +113,15 @@ async function logNotificationEvent(args: {
       reason: args.reason,
       providerMessageId: args.providerMessageId ?? "",
       metadata: args.metadata ?? {},
-      createdAt: FieldValue.serverTimestamp(),
+      createdAt: serverTimestamp(),
     });
   } catch (err) {
-    console.error("[notificationLog] Firestore write FAILED:", err);
+    console.error("[notificationLog] write FAILED:", err);
   }
 }
 
 async function isNotificationEnabled(tenantId: string, key: string): Promise<boolean> {
-  const tenantSnap = await adminDb.collection("tenants").doc(tenantId).get();
+  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", tenantId));
   const toggles = (tenantSnap.data()?.notificationSettings?.toggles ?? {}) as Record<string, unknown>;
   const value = toggles[key];
   return typeof value === "boolean" ? value : true;
@@ -156,7 +161,7 @@ async function sendManagedUserWelcomeEmail(args: {
     return;
   }
 
-  const tenantSnap = await adminDb.collection("tenants").doc(args.tenantId).get();
+  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", args.tenantId));
   const mailConfig = (tenantSnap.data()?.mailConfig ?? {}) as { enabled?: unknown; fromEmail?: unknown; fromName?: unknown };
   if (mailConfig.enabled !== true) {
     await logNotificationEvent({
@@ -295,7 +300,7 @@ async function sendRegistrationBonusIssuedEmail(args: {
     return;
   }
 
-  const tenantSnap = await adminDb.collection("tenants").doc(args.tenantId).get();
+  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", args.tenantId));
   const mailConfig = (tenantSnap.data()?.mailConfig ?? {}) as { enabled?: unknown; fromEmail?: unknown; fromName?: unknown };
   if (mailConfig.enabled !== true) {
     await logNotificationEvent({
@@ -402,24 +407,14 @@ async function sendRegistrationBonusIssuedEmail(args: {
 }
 
 async function resolveCreator(authUid: string) {
-  const directSnap = await adminDb.collection("users").doc(authUid).get();
-  if (directSnap.exists) {
-    return {
-      id: directSnap.id,
-      ...(directSnap.data() as UserDoc),
-    };
+  const snap = await adminDb.getDoc(doc({}, "users", authUid));
+  if (!snap.exists()) {
+    return null;
   }
-
-  const uidSnap = await adminDb.collection("users").where("uid", "==", authUid).limit(1).get();
-  if (!uidSnap.empty) {
-    const row = uidSnap.docs[0];
-    return {
-      id: row.id,
-      ...(row.data() as UserDoc),
-    };
-  }
-
-  return null;
+  return {
+    id: snap.id,
+    ...(snap.data() as UserDoc),
+  };
 }
 
 function mapUserForResponse(id: string, user: UserDoc) {
@@ -450,8 +445,8 @@ async function resolveCompanyScopeForCreator(args: {
     };
   }
 
-  const companySnap = await adminDb.collection("users").doc(associatedCompanyId).get();
-  if (!companySnap.exists) {
+  const companySnap = await adminDb.getDoc(doc({}, "users", associatedCompanyId));
+  if (!companySnap.exists()) {
     throw new Error("Associated company could not be verified.");
   }
 
@@ -470,8 +465,8 @@ async function resolveCompanyScopeForCreator(args: {
   }
 
   // Re-fetch by creator id to ensure the active creator record is still scoped to this company.
-  const creatorSnap = await adminDb.collection("users").doc(args.creatorId).get();
-  if (!creatorSnap.exists) {
+  const creatorSnap = await adminDb.getDoc(doc({}, "users", args.creatorId));
+  if (!creatorSnap.exists()) {
     throw new Error("Professional creator profile could not be re-validated.");
   }
 
@@ -501,15 +496,12 @@ export async function POST(request: NextRequest) {
   const requestId = crypto.randomUUID();
 
   try {
-    const authorization = request.headers.get("authorization");
-    if (!authorization?.startsWith("Bearer ")) {
+    const authUser = await requireAuthUser(request);
+    if (!authUser) {
       return NextResponse.json({ error: "Unauthorized", requestId }, { status: 401 });
     }
 
-    const idToken = authorization.slice("Bearer ".length).trim();
-    const decoded = await adminAuth.verifyIdToken(idToken);
-
-    const creator = await resolveCreator(decoded.uid);
+    const creator = await resolveCreator(authUser.id);
     if (!creator) {
       return NextResponse.json({ error: "Creator profile not found.", requestId }, { status: 403 });
     }
@@ -535,8 +527,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid targetUserType.", requestId }, { status: 400 });
     }
 
-    if (!phoneE164) {
-      return NextResponse.json({ error: "phoneE164 is required.", requestId }, { status: 400 });
+    if (!email) {
+      return NextResponse.json({ error: "email is required.", requestId }, { status: 400 });
+    }
+
+    if (!isValidEmail(email)) {
+      return NextResponse.json({ error: "Invalid email format.", requestId }, { status: 400 });
     }
 
     if (creatorRole === "professional" && targetUserType !== "individual") {
@@ -561,8 +557,8 @@ export async function POST(request: NextRequest) {
 
     if (creatorRole === "company" && targetUserType === "individual" && body.coachProfessionalId?.trim()) {
       const coachId = body.coachProfessionalId.trim();
-      const coachSnap = await adminDb.collection("users").doc(coachId).get();
-      if (!coachSnap.exists) {
+      const coachSnap = await adminDb.getDoc(doc({}, "users", coachId));
+      if (!coachSnap.exists()) {
         return NextResponse.json({ error: "Selected coach not found.", requestId }, { status: 400 });
       }
       const coach = coachSnap.data() as UserDoc;
@@ -587,24 +583,22 @@ export async function POST(request: NextRequest) {
       associatedProfessionalId = creator.id;
     }
 
-    const existingByPhone = await adminDb
-      .collection("users")
-      .where("phoneE164", "==", phoneE164)
-      .limit(1)
-      .get();
+    const existingByEmail = await adminDb.getDocs(
+      query(collection({}, "users"), where("email", "==", email), limit(1))
+    );
 
     if (action === "lookup") {
-      if (existingByPhone.empty) {
+      if (existingByEmail.empty) {
         return NextResponse.json({ requestId, found: false });
       }
 
-      const existingRow = existingByPhone.docs[0];
+      const existingRow = existingByEmail.docs[0];
       const existing = existingRow.data() as UserDoc;
       const existingRole = existing.userType ?? existing.profileType ?? existing.role;
 
       if (existingRole !== targetUserType) {
         return NextResponse.json(
-          { error: "The phone number belongs to a different user type.", requestId },
+          { error: "The email belongs to a different user type.", requestId },
           { status: 409 }
         );
       }
@@ -624,15 +618,15 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Prefer linking an existing profile by phone before creating a new auth/user record.
-    if (!existingByPhone.empty) {
-      const existingRow = existingByPhone.docs[0];
+    // Prefer linking an existing profile by email before creating a new auth/user record.
+    if (!existingByEmail.empty) {
+      const existingRow = existingByEmail.docs[0];
       const existing = existingRow.data() as UserDoc;
       const existingRole = existing.userType ?? existing.profileType ?? existing.role;
 
       if (existingRole !== targetUserType) {
         return NextResponse.json(
-          { error: "The phone number belongs to a different user type.", requestId },
+          { error: "The email belongs to a different user type.", requestId },
           { status: 409 }
         );
       }
@@ -644,10 +638,10 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const updatePayload: Partial<UserDoc> & { updatedAt: FieldValue } = {
+      const updatePayload: Partial<UserDoc> & { updatedAt: unknown } = {
         tenantId,
         companyName: companyScope.companyName || creator.companyName || existing.companyName || "",
-        updatedAt: FieldValue.serverTimestamp(),
+        updatedAt: serverTimestamp(),
         ...(associatedCompanyId ? { associatedCompanyId } : {}),
       };
 
@@ -666,8 +660,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      await existingRow.ref.set(updatePayload, { merge: true });
-      const refreshed = (await existingRow.ref.get()).data() as UserDoc;
+      await adminDb.setDoc(existingRow.ref, updatePayload, { merge: true });
+      const refreshed = (await adminDb.getDoc(existingRow.ref)).data() as UserDoc;
 
       // Send welcome email for the re-associated user (best-effort).
       const associatedEmail = String(existing.email ?? "").trim();
@@ -696,49 +690,43 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (!firstName || !lastName || !email || !phoneE164) {
+    if (!firstName || !lastName || !email) {
       return NextResponse.json(
-        { error: "firstName, lastName, email, and phoneE164 are required when creating a new user.", requestId },
+        { error: "firstName, lastName, and email are required when creating a new user.", requestId },
         { status: 400 }
       );
     }
 
-    if (!isValidEmail(email)) {
-      return NextResponse.json({ error: "Invalid email format.", requestId }, { status: 400 });
-    }
-
-    const duplicateByEmail = await adminDb.collection("users").where("email", "==", email).limit(1).get();
-    if (!duplicateByEmail.empty) {
-      return NextResponse.json({ error: "A user with this email already exists.", requestId }, { status: 409 });
+    if (phoneE164) {
+      const existingByPhone = await adminDb.getDocs(
+        query(collection({}, "users"), where("phoneE164", "==", phoneE164), limit(1))
+      );
+      if (!existingByPhone.empty) {
+        return NextResponse.json({ error: "This phone number is already linked to another user.", requestId }, { status: 409 });
+      }
     }
 
     const fullName = `${firstName} ${lastName}`.trim();
 
-    const authUser = await adminAuth.createUser({
-      email,
-      phoneNumber: phoneE164,
-      displayName: fullName,
-      emailVerified: false,
-      disabled: false,
-    });
+    const newAuth = await ensureAuthUserByEmail({ email, fullName });
+    const newUserId = newAuth.id;
 
     const payload: UserDoc & {
       createdByUserId: string;
       createdByRole: AppUserType;
-      createdAt: FieldValue;
-      updatedAt: FieldValue;
+      createdAt: unknown;
+      updatedAt: unknown;
       assignmentEligible: boolean;
       mandatoryProfileCompleted: boolean;
       profileCompletionPercent: number;
     } = {
-      uid: authUser.uid,
-      userId: authUser.uid,
+      uid: newUserId,
+      userId: newUserId,
       fullName,
       firstName,
       lastName,
       email,
-      phoneE164,
-      phone: phoneE164,
+      ...(phoneE164 ? { phoneE164, phone: phoneE164 } : {}),
       userType: targetUserType,
       profileType: targetUserType,
       role: targetUserType,
@@ -752,24 +740,24 @@ export async function POST(request: NextRequest) {
       assignmentEligible: false,
       mandatoryProfileCompleted: false,
       profileCompletionPercent: 0,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     };
 
     let registrationFreeCoins = 10;
     try {
       // Fetch tenant wallet config to get registration coin amount
-      const tenantDocSnap = await adminDb.collection("tenants").doc(tenantId).get();
+      const tenantDocSnap = await adminDb.getDoc(doc({}, "tenants", tenantId));
       registrationFreeCoins = Math.max(0, Math.floor(tenantDocSnap.data()?.walletConfig?.registrationFreeCoins ?? 10));
 
-      await adminDb.runTransaction(async (transaction) => {
-        const userRef = adminDb.collection("users").doc(authUser.uid);
-        const walletRef = adminDb.collection("wallets").doc(authUser.uid);
-        const walletTxRef = adminDb.collection("walletTransactions").doc();
+      await adminDb.runTransaction({}, async (transaction) => {
+        const userRef = doc({}, "users", newUserId);
+        const walletRef = doc({}, "wallets", newUserId);
+        const walletTxRef = doc(collection({}, "walletTransactions"));
 
         transaction.set(userRef, payload);
         transaction.set(walletRef, {
-          userId: authUser.uid,
+          userId: newUserId,
           tenantId,
           userType: targetUserType,
           userName: fullName,
@@ -778,12 +766,12 @@ export async function POST(request: NextRequest) {
           availableCoins: registrationFreeCoins,
           createdBy: creator.id,
           updatedBy: creator.id,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
         transaction.set(walletTxRef, {
-          walletId: authUser.uid,
-          userId: authUser.uid,
+          walletId: newUserId,
+          userId: newUserId,
           tenantId,
           userType: targetUserType,
           userName: fullName,
@@ -791,12 +779,14 @@ export async function POST(request: NextRequest) {
           coins: registrationFreeCoins,
           reason: "Initial wallet issuance",
           createdBy: creator.id,
-          createdAt: FieldValue.serverTimestamp(),
+          createdAt: serverTimestamp(),
         });
       });
-    } catch (firestoreError) {
-      await adminAuth.deleteUser(authUser.uid);
-      throw firestoreError;
+    } catch (dbError) {
+      if (newAuth.created) {
+        await deleteAuthUser(newUserId).catch(() => undefined);
+      }
+      throw dbError;
     }
 
     try {
@@ -806,7 +796,7 @@ export async function POST(request: NextRequest) {
         recipientEmail: email,
         metadata: {
           source: "createScopedManagedUser",
-          createdUserId: authUser.uid,
+          createdUserId: newUserId,
           createdByUserId: creator.id,
         },
       });
@@ -819,7 +809,7 @@ export async function POST(request: NextRequest) {
           bonusCoins: registrationFreeCoins,
           metadata: {
             source: "createScopedManagedUser",
-            createdUserId: authUser.uid,
+            createdUserId: newUserId,
             createdByUserId: creator.id,
           },
         });
@@ -832,7 +822,7 @@ export async function POST(request: NextRequest) {
       requestId,
       operation: "created",
       user: {
-        id: authUser.uid,
+        id: newUserId,
         ...payload,
       },
     });

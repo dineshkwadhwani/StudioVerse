@@ -1,4 +1,4 @@
-import {httpsCallable} from "firebase/functions";
+import {httpsCallable} from "@/lib/db/functions";
 import {functions} from "@/services/firebase";
 import type {GeneratedQuestion} from "@/types/assessment";
 

@@ -10,7 +10,7 @@ import {
   setDoc,
   updateDoc,
 } from "@/lib/db/firestore";
-import { httpsCallable } from "firebase/functions";
+import { httpsCallable } from "@/lib/db/functions";
 import { db, functions } from "@/services/firebase";
 import type { CategoryRecord, SubCategoryRecord, TopicRecord, CategoryRecordNested } from "@/types/category";
 

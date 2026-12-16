@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { adminDb } from "@/lib/firebase-admin";
+import { adminDb } from "@/server/db";
+import { doc } from "@/lib/db/firestore";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function normalizeString(value: unknown): string {
   return String(value ?? "").trim();
@@ -21,9 +24,12 @@ export async function GET(
 ) {
   try {
     const { tenantId, profileId } = await context.params;
-    const snapshot = await adminDb.collection("users").doc(profileId).get();
+    if (!UUID_PATTERN.test(profileId)) {
+      return NextResponse.json({ error: "Profile not found." }, { status: 404 });
+    }
+    const snapshot = await adminDb.getDoc(doc({}, "users", profileId));
 
-    if (!snapshot.exists) {
+    if (!snapshot.exists()) {
       return NextResponse.json({ error: "Profile not found." }, { status: 404 });
     }
 

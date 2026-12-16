@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "@/lib/firebase-admin";
+import { requireAuthUser } from "@/lib/auth/server";
+import { adminDb } from "@/server/db";
+import { buildTenantTreasuryWalletId, TREASURY_OWNER_USER_ID, WALLET_TX_SOURCE } from "@/server/functions/wallets/treasury";
+import { doc, serverTimestamp } from "@/lib/db/firestore";
 
 type UserDoc = {
-  uid?: string;
   userType?: "superadmin" | "company" | "professional" | "individual";
   status?: "active" | "inactive";
 };
@@ -13,38 +14,15 @@ type EnsureTreasuryBody = {
   openingCoins?: number;
 };
 
-const TREASURY_OWNER_USER_ID = "9767676738";
-
-function buildTenantTreasuryWalletId(tenantId: string): string {
-  return `treasury::${tenantId.trim()}`;
-}
-
-async function resolveActor(authUid: string): Promise<(UserDoc & { id: string }) | null> {
-  const direct = await adminDb.collection("users").doc(authUid).get();
-  if (direct.exists) {
-    return { id: direct.id, ...(direct.data() as UserDoc) };
-  }
-
-  const byUid = await adminDb.collection("users").where("uid", "==", authUid).limit(1).get();
-  if (byUid.empty) {
-    return null;
-  }
-
-  const row = byUid.docs[0];
-  return { id: row.id, ...(row.data() as UserDoc) };
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const authorization = request.headers.get("authorization");
-    if (!authorization?.startsWith("Bearer ")) {
+    const authUser = await requireAuthUser(request);
+    if (!authUser) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const idToken = authorization.slice("Bearer ".length).trim();
-    const decoded = await adminAuth.verifyIdToken(idToken);
-
-    const actor = await resolveActor(decoded.uid);
+    const actorSnap = await adminDb.getDoc(doc({}, "users", authUser.id));
+    const actor = actorSnap.exists() ? { id: actorSnap.id, ...(actorSnap.data() as UserDoc) } : null;
     if (!actor || actor.userType !== "superadmin" || actor.status !== "active") {
       return NextResponse.json({ error: "Only active superadmins can ensure tenant treasury wallet." }, { status: 403 });
     }
@@ -57,12 +35,12 @@ export async function POST(request: NextRequest) {
 
     const openingCoins = Math.max(0, Math.floor(Number(body.openingCoins ?? 0)));
     const walletId = buildTenantTreasuryWalletId(tenantId);
-    const walletRef = adminDb.collection("wallets").doc(walletId);
+    const walletRef = doc({}, "wallets", walletId);
 
     let created = false;
-    await adminDb.runTransaction(async (tx) => {
+    await adminDb.runTransaction({}, async (tx) => {
       const walletSnap = await tx.get(walletRef);
-      if (walletSnap.exists) {
+      if (walletSnap.exists()) {
         return;
       }
 
@@ -77,12 +55,12 @@ export async function POST(request: NextRequest) {
         availableCoins: openingCoins,
         createdBy: actor.id,
         updatedBy: actor.id,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
 
       if (openingCoins > 0) {
-        const txRef = adminDb.collection("walletTransactions").doc();
+        const txRef = doc({}, "walletTransactions");
         tx.set(txRef, {
           walletId,
           userId: TREASURY_OWNER_USER_ID,
@@ -91,10 +69,10 @@ export async function POST(request: NextRequest) {
           userName: "Tenant Treasury",
           transactionType: "credit",
           reason: "Tenant treasury opening balance",
-          source: "manual_offline_allocation",
+          source: WALLET_TX_SOURCE.MANUAL_OFFLINE_ALLOCATION,
           coins: openingCoins,
           createdBy: actor.id,
-          createdAt: FieldValue.serverTimestamp(),
+          createdAt: serverTimestamp(),
         });
       }
     });

@@ -10,7 +10,7 @@ import {
   where,
   writeBatch,
 } from "@/lib/db/firestore";
-import { httpsCallable } from "firebase/functions";
+import { httpsCallable } from "@/lib/db/functions";
 import { db } from "@/services/firebase";
 import { functions } from "@/services/firebase";
 import { sendNotificationEmail, sendNotificationToUser } from "@/services/notification.service";

@@ -1,5 +1,5 @@
 import { collection, doc, getDoc, getDocs, query, where } from "@/lib/db/firestore";
-import { httpsCallable } from "firebase/functions";
+import { httpsCallable } from "@/lib/db/functions";
 import { db, functions } from "@/services/firebase";
 import { buildLeadUnlockId, type LeadUnlockRecord } from "@/types/lead";
 

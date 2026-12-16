@@ -78,6 +78,10 @@ const DOC_COLLECTION_ALIASES: Record<string, string> = {
   assessmentAttempts: "assessment_attempts",
 };
 
+// Legacy owner id of tenant treasury wallets, which have no user account in Postgres.
+export const TREASURY_OWNER_USER_ID = "9767676738";
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/;
 
 const camelToSnake = (value: string): string => value.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
@@ -146,6 +150,7 @@ function rowToDoc(table: string, row: Record<string, unknown>): DocumentData {
 
   const pk = primaryKey(table);
   if (table === "users") doc.uid = row.id;
+  if ((table === "wallets" || table === "wallet_transactions") && row.user_id == null) doc.userId = TREASURY_OWNER_USER_ID;
   if (pk === "tenant_id") doc.id = row.tenant_id;
   return doc;
 }
@@ -183,6 +188,11 @@ function docToRow(table: string, doc: DocumentData, id: string | null): Record<s
     const column = columnFor(table, field);
     if (column && column !== "data") {
       if (column === primaryKey(table)) continue;
+      const isUuidColumn = (table === "wallets" || table === "wallet_transactions") && /user_id$/.test(column);
+      if (isUuidColumn && typeof raw === "string" && !UUID_PATTERN.test(raw)) {
+        row[column] = null;
+        continue;
+      }
       row[column] = serialize(raw);
     } else if (columns.data) {
       overflow[field] = serialize(raw);
@@ -288,17 +298,7 @@ export class QuerySnapshot {
 
 /* ------------------------------- execution -------------------------------- */
 
-type DbClient = ReturnType<typeof createSupabaseBrowserClient>;
-let clientOverride: DbClient | null = null;
-
-/** Lets integration scripts run the layer with an explicit (e.g. signed-in) Supabase client. */
-export function setDbClientForTesting(override: DbClient | null): void {
-  clientOverride = override;
-}
-
-function client(): DbClient {
-  return clientOverride ?? createSupabaseBrowserClient();
-}
+export type DbClient = ReturnType<typeof createSupabaseBrowserClient>;
 
 function fail(error: { message: string; code?: string } | null, action: string): void {
   if (error) throw new Error(`${action} failed: ${error.message}`);
@@ -317,62 +317,9 @@ function filterValue(kind: ColumnKind | "data", value: unknown): unknown {
   return v;
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-function buildSelect(source: QueryLike): any {
-  const table = source.table;
-  let builder: any = client().from(table).select("*");
-  const constraints = source instanceof Query ? source.constraints : [];
-
-  for (const c of constraints) {
-    if (c.type === "where") {
-      const { ref, kind } = filterColumn(table, c.field);
-      const value = filterValue(kind, c.value);
-      if (c.op === "==") builder = value === null ? builder.is(ref, null) : builder.eq(ref, value);
-      else if (c.op === "!=") builder = value === null ? builder.not(ref, "is", null) : builder.neq(ref, value);
-      else if (c.op === "<") builder = builder.lt(ref, value);
-      else if (c.op === "<=") builder = builder.lte(ref, value);
-      else if (c.op === ">") builder = builder.gt(ref, value);
-      else if (c.op === ">=") builder = builder.gte(ref, value);
-      else if (c.op === "in") builder = builder.in(ref, (c.value as unknown[]).map((v) => filterValue(kind, v)));
-      else if (c.op === "not-in") builder = builder.not(ref, "in", `(${(c.value as unknown[]).map((v) => String(serialize(v))).join(",")})`);
-      else if (c.op === "array-contains") {
-        builder = kind === "array" ? builder.contains(ref, [value]) : builder.contains("data", { [c.field]: [value] });
-      } else if (c.op === "array-contains-any") builder = builder.overlaps(ref, c.value as unknown[]);
-    } else if (c.type === "orderBy") {
-      builder = builder.order(filterColumn(table, c.field).ref, { ascending: c.direction !== "desc" });
-    } else if (c.type === "limit") {
-      builder = builder.limit(c.count);
-    }
-  }
-  return builder;
-}
-
-export async function getDocs(source: QueryLike): Promise<QuerySnapshot> {
-  const { data, error } = await buildSelect(source);
-  fail(error, `Reading ${source.table}`);
-  const pk = primaryKey(source.table);
-  const path = source instanceof Query ? source.collectionPath : source.path;
-  const docs = ((data ?? []) as Record<string, unknown>[]).map(
-    (row) => new QueryDocumentSnapshot(new DocumentReference(source.table, String(row[pk]), path), rowToDoc(source.table, row)),
-  );
-  return new QuerySnapshot(docs);
-}
-
-export async function getDoc(ref: DocumentReference): Promise<DocumentSnapshot> {
-  const { data, error } = await client().from(ref.table).select("*").eq(primaryKey(ref.table), ref.id).maybeSingle();
-  fail(error, `Reading ${ref.path}`);
-  return new DocumentSnapshot(ref, data ? rowToDoc(ref.table, data as Record<string, unknown>) : null);
-}
-
-export async function getCountFromServer(source: QueryLike): Promise<{ data: () => { count: number } }> {
-  const snapshot = await getDocs(source);
-  return { data: () => ({ count: snapshot.size }) };
-}
-
-async function writeDoc(ref: DocumentReference, merged: DocumentData): Promise<void> {
-  const row = docToRow(ref.table, merged, ref.id);
-  const { error } = await client().from(ref.table).upsert(row, { onConflict: primaryKey(ref.table) });
-  fail(error, `Writing ${ref.path}`);
+function versionOf(table: string, row: Record<string, unknown>): string | null {
+  const stamp = SCHEMA[table].updated_at ? row.updated_at : row.created_at;
+  return typeof stamp === "string" ? stamp : null;
 }
 
 function setNested(target: DocumentData, dotted: string, value: unknown): void {
@@ -386,111 +333,251 @@ function setNested(target: DocumentData, dotted: string, value: unknown): void {
   cursor[parts[parts.length - 1]] = value;
 }
 
-export async function setDoc(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): Promise<void> {
-  const existing = options?.merge ? (await getDoc(ref)).data() ?? null : null;
-  const resolved = applyFieldValues(existing, data);
-  await writeDoc(ref, options?.merge ? { ...(existing ?? {}), ...resolved } : resolved);
-}
-
-export async function updateDoc(ref: DocumentReference, data: DocumentData): Promise<void> {
-  const snapshot = await getDoc(ref);
-  if (!snapshot.exists()) throw new Error(`Cannot update ${ref.path}: document does not exist.`);
-  const existing = { ...(snapshot.data() as DocumentData) };
-  const resolved = applyFieldValues(existing, data);
-  for (const [field, value] of Object.entries(resolved)) {
-    if (field.includes(".")) setNested(existing, field, value);
-    else existing[field] = value;
+function mergeUpdate(existing: DocumentData, data: DocumentData): DocumentData {
+  const next = { ...existing };
+  for (const [field, value] of Object.entries(applyFieldValues(existing, data))) {
+    if (field.includes(".")) setNested(next, field, value);
+    else next[field] = value;
   }
-  await writeDoc(ref, existing);
+  return next;
 }
 
-export async function addDoc(source: CollectionReference, data: DocumentData): Promise<DocumentReference> {
-  const ref = new DocumentReference(source.table, crypto.randomUUID(), source.path);
-  await writeDoc(ref, applyFieldValues(null, data));
-  return ref;
-}
+type QueuedWrite =
+  | { kind: "set"; ref: DocumentReference; data: DocumentData; merge: boolean }
+  | { kind: "update"; ref: DocumentReference; data: DocumentData }
+  | { kind: "delete"; ref: DocumentReference };
 
-export async function deleteDoc(ref: DocumentReference): Promise<void> {
-  const { error } = await client().from(ref.table).delete().eq(primaryKey(ref.table), ref.id);
-  fail(error, `Deleting ${ref.path}`);
-}
+const refKey = (ref: DocumentReference): string => `${ref.table}/${ref.id}`;
+const MAX_TX_ATTEMPTS = 6;
 
-export function onSnapshot(
-  source: QueryLike | DocumentReference,
-  next: (snapshot: any) => void,
-  onError?: (error: Error) => void,
-): Unsubscribe {
-  let active = true;
-  const run = async () => {
-    try {
-      const snapshot = source instanceof DocumentReference ? await getDoc(source) : await getDocs(source);
-      if (active) next(snapshot);
-    } catch (error) {
-      onError?.(error as Error);
+/** Builds the document API bound to a Supabase client (browser session, or service role on the server). */
+export function createDocumentStore(getClient: () => DbClient) {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  function buildSelect(source: QueryLike): any {
+    const table = source.table;
+    let builder: any = getClient().from(table).select("*");
+    const constraints = source instanceof Query ? source.constraints : [];
+
+    for (const c of constraints) {
+      if (c.type === "where") {
+        const { ref, kind } = filterColumn(table, c.field);
+        const value = filterValue(kind, c.value);
+        if (c.op === "==") builder = value === null ? builder.is(ref, null) : builder.eq(ref, value);
+        else if (c.op === "!=") builder = value === null ? builder.not(ref, "is", null) : builder.neq(ref, value);
+        else if (c.op === "<") builder = builder.lt(ref, value);
+        else if (c.op === "<=") builder = builder.lte(ref, value);
+        else if (c.op === ">") builder = builder.gt(ref, value);
+        else if (c.op === ">=") builder = builder.gte(ref, value);
+        else if (c.op === "in") builder = builder.in(ref, (c.value as unknown[]).map((v) => filterValue(kind, v)));
+        else if (c.op === "not-in") builder = builder.not(ref, "in", `(${(c.value as unknown[]).map((v) => String(serialize(v))).join(",")})`);
+        else if (c.op === "array-contains") {
+          builder = kind === "array" ? builder.contains(ref, [value]) : builder.contains("data", { [c.field]: [value] });
+        } else if (c.op === "array-contains-any") builder = builder.overlaps(ref, c.value as unknown[]);
+      } else if (c.type === "orderBy") {
+        builder = builder.order(filterColumn(table, c.field).ref, { ascending: c.direction !== "desc" });
+      } else if (c.type === "limit") {
+        builder = builder.limit(c.count);
+      }
     }
-  };
-  void run();
-  const timer = setInterval(run, 15000);
-  return () => {
-    active = false;
-    clearInterval(timer);
-  };
+    return builder;
+  }
+
+  const versions = new WeakMap<DocumentSnapshot, string | null>();
+
+  async function getDocs(source: QueryLike): Promise<QuerySnapshot> {
+    const { data, error } = await buildSelect(source);
+    fail(error, `Reading ${source.table}`);
+    const pk = primaryKey(source.table);
+    const path = source instanceof Query ? source.collectionPath : source.path;
+    const docs = ((data ?? []) as Record<string, unknown>[]).map((row) => {
+      const snapshot = new QueryDocumentSnapshot(new DocumentReference(source.table, String(row[pk]), path), rowToDoc(source.table, row));
+      versions.set(snapshot, versionOf(source.table, row));
+      return snapshot;
+    });
+    return new QuerySnapshot(docs);
+  }
+
+  async function getDoc(ref: DocumentReference): Promise<DocumentSnapshot> {
+    const { data, error } = await getClient().from(ref.table).select("*").eq(primaryKey(ref.table), ref.id).maybeSingle();
+    fail(error, `Reading ${ref.path}`);
+    const row = data as Record<string, unknown> | null;
+    const snapshot = new DocumentSnapshot(ref, row ? rowToDoc(ref.table, row) : null);
+    versions.set(snapshot, row ? versionOf(ref.table, row) : null);
+    return snapshot;
+  }
+
+  async function getCountFromServer(source: QueryLike): Promise<{ data: () => { count: number } }> {
+    const snapshot = await getDocs(source);
+    return { data: () => ({ count: snapshot.size }) };
+  }
+
+  async function writeDoc(ref: DocumentReference, merged: DocumentData): Promise<void> {
+    const row = docToRow(ref.table, merged, ref.id);
+    const { error } = await getClient().from(ref.table).upsert(row, { onConflict: primaryKey(ref.table) });
+    fail(error, `Writing ${ref.path}`);
+  }
+
+  async function setDoc(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): Promise<void> {
+    const existing = options?.merge ? (await getDoc(ref)).data() ?? null : null;
+    const resolved = applyFieldValues(existing, data);
+    await writeDoc(ref, options?.merge ? { ...(existing ?? {}), ...resolved } : resolved);
+  }
+
+  async function updateDoc(ref: DocumentReference, data: DocumentData): Promise<void> {
+    const snapshot = await getDoc(ref);
+    if (!snapshot.exists()) throw new Error(`Cannot update ${ref.path}: document does not exist.`);
+    await writeDoc(ref, mergeUpdate({ ...snapshot.data() }, data));
+  }
+
+  async function addDoc(source: CollectionReference, data: DocumentData): Promise<DocumentReference> {
+    const ref = new DocumentReference(source.table, crypto.randomUUID(), source.path);
+    await writeDoc(ref, applyFieldValues(null, data));
+    return ref;
+  }
+
+  async function deleteDoc(ref: DocumentReference): Promise<void> {
+    const { error } = await getClient().from(ref.table).delete().eq(primaryKey(ref.table), ref.id);
+    fail(error, `Deleting ${ref.path}`);
+  }
+
+  function onSnapshot(source: QueryLike | DocumentReference, next: (snapshot: any) => void, onError?: (error: Error) => void): Unsubscribe {
+    let active = true;
+    const run = async () => {
+      try {
+        const snapshot = source instanceof DocumentReference ? await getDoc(source) : await getDocs(source);
+        if (active) next(snapshot);
+      } catch (error) {
+        onError?.(error as Error);
+      }
+    };
+    void run();
+    const timer = setInterval(run, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }
+
+  /**
+   * Applies queued writes in one database transaction. Rows read first are version-checked so concurrent
+   * changes force a retry (`reads` maps ref key -> version observed). Returns false on conflict.
+   */
+  async function commitWrites(writes: QueuedWrite[], reads: Map<string, { ref: DocumentReference; version: string | null }>): Promise<boolean> {
+    const working = new Map<string, { ref: DocumentReference; doc: DocumentData | null; deleted: boolean }>();
+    const expected = new Map<string, { ref: DocumentReference; version: string | null }>(reads);
+
+    for (const write of writes) {
+      const key = refKey(write.ref);
+      let entry = working.get(key);
+      if (!entry) {
+        const known = reads.get(key);
+        const snapshot = await getDoc(write.ref);
+        const version = versions.get(snapshot) ?? null;
+        if (known && known.version !== version) return false;
+        if (!known) expected.set(key, { ref: write.ref, version });
+        entry = { ref: write.ref, doc: snapshot.exists() ? { ...snapshot.data() } : null, deleted: false };
+        working.set(key, entry);
+      }
+      if (write.kind === "delete") {
+        entry.deleted = true;
+        entry.doc = null;
+      } else if (write.kind === "set") {
+        const resolved = applyFieldValues(entry.doc, write.data);
+        entry.doc = write.merge ? { ...(entry.doc ?? {}), ...resolved } : resolved;
+        entry.deleted = false;
+      } else {
+        if (!entry.doc) throw new Error(`Cannot update ${write.ref.path}: document does not exist.`);
+        entry.doc = mergeUpdate(entry.doc, write.data);
+      }
+    }
+
+    const payload = [...working.values()].map((entry) => ({
+      table: entry.ref.table,
+      pk: primaryKey(entry.ref.table),
+      id: entry.ref.id,
+      ...(entry.deleted ? { op: "delete" } : { op: "upsert", row: docToRow(entry.ref.table, entry.doc as DocumentData, entry.ref.id) }),
+    }));
+    const guard = [...expected.values()].map((entry) => ({
+      table: entry.ref.table,
+      pk: primaryKey(entry.ref.table),
+      id: entry.ref.id,
+      version: entry.version,
+    }));
+
+    const { data, error } = await getClient().rpc("apply_writes", { p_writes: payload, p_expected: guard });
+    fail(error, "Committing writes");
+    return Boolean((data as { ok?: boolean } | null)?.ok);
+  }
+
+  class WriteBatch {
+    protected readonly queue: QueuedWrite[] = [];
+    set(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): this {
+      this.queue.push({ kind: "set", ref, data, merge: Boolean(options?.merge) });
+      return this;
+    }
+    update(ref: DocumentReference, data: DocumentData): this {
+      this.queue.push({ kind: "update", ref, data });
+      return this;
+    }
+    delete(ref: DocumentReference): this {
+      this.queue.push({ kind: "delete", ref });
+      return this;
+    }
+    async commit(): Promise<void> {
+      for (let attempt = 0; attempt < MAX_TX_ATTEMPTS; attempt += 1) {
+        if (await commitWrites(this.queue, new Map())) return;
+      }
+      throw new Error("Write conflict: please retry.");
+    }
+  }
+
+  class Transaction extends WriteBatch {
+    readonly reads = new Map<string, { ref: DocumentReference; version: string | null }>();
+    async get(ref: DocumentReference): Promise<DocumentSnapshot> {
+      const snapshot = await getDoc(ref);
+      this.reads.set(refKey(ref), { ref, version: versions.get(snapshot) ?? null });
+      return snapshot;
+    }
+    async attempt(): Promise<boolean> {
+      return commitWrites(this.queue, this.reads);
+    }
+  }
+
+  /** Atomic with optimistic retry: the callback re-runs when a document it read changed before commit. */
+  async function runTransaction<T>(_db: Firestore | unknown, update: (tx: Transaction) => Promise<T>): Promise<T> {
+    for (let attempt = 0; attempt < MAX_TX_ATTEMPTS; attempt += 1) {
+      const tx = new Transaction();
+      const result = await update(tx);
+      if (await tx.attempt()) return result;
+    }
+    throw new Error("Transaction failed after repeated conflicts. Please try again.");
+  }
+
+  const writeBatch = (_db?: Firestore | unknown): WriteBatch => new WriteBatch();
+
+  return { getDocs, getDoc, getCountFromServer, setDoc, updateDoc, addDoc, deleteDoc, onSnapshot, runTransaction, writeBatch };
 }
 
-/* --------------------------- batches & transactions ------------------------ */
+/* ------------------------------ browser instance --------------------------- */
 
-type PendingWrite = () => Promise<void>;
+let clientOverride: DbClient | null = null;
 
-export class WriteBatch {
-  private readonly pending: PendingWrite[] = [];
-  set(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): WriteBatch {
-    this.pending.push(() => setDoc(ref, data, options));
-    return this;
-  }
-  update(ref: DocumentReference, data: DocumentData): WriteBatch {
-    this.pending.push(() => updateDoc(ref, data));
-    return this;
-  }
-  delete(ref: DocumentReference): WriteBatch {
-    this.pending.push(() => deleteDoc(ref));
-    return this;
-  }
-  async commit(): Promise<void> {
-    for (const write of this.pending) await write();
-  }
+/** Lets integration scripts run the layer with an explicit (e.g. signed-in) Supabase client. */
+export function setDbClientForTesting(override: DbClient | null): void {
+  clientOverride = override;
 }
 
-export const writeBatch = (_db?: Firestore | unknown): WriteBatch => new WriteBatch();
+const browserStore = createDocumentStore(() => clientOverride ?? createSupabaseBrowserClient());
 
-/**
- * Not atomic: reads happen immediately and writes are applied in order on completion.
- * Money-moving flows must use Postgres RPCs instead of this helper.
- */
-export class Transaction {
-  private readonly batch = new WriteBatch();
-  get(ref: DocumentReference): Promise<DocumentSnapshot> {
-    return getDoc(ref);
-  }
-  set(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): Transaction {
-    this.batch.set(ref, data, options);
-    return this;
-  }
-  update(ref: DocumentReference, data: DocumentData): Transaction {
-    this.batch.update(ref, data);
-    return this;
-  }
-  delete(ref: DocumentReference): Transaction {
-    this.batch.delete(ref);
-    return this;
-  }
-  commit(): Promise<void> {
-    return this.batch.commit();
-  }
-}
-
-export async function runTransaction<T>(_db: Firestore | unknown, update: (tx: Transaction) => Promise<T>): Promise<T> {
-  const tx = new Transaction();
-  const result = await update(tx);
-  await tx.commit();
-  return result;
-}
+export const getDocs = browserStore.getDocs;
+export const getDoc = browserStore.getDoc;
+export const getCountFromServer = browserStore.getCountFromServer;
+export const setDoc = browserStore.setDoc;
+export const updateDoc = browserStore.updateDoc;
+export const addDoc = browserStore.addDoc;
+export const deleteDoc = browserStore.deleteDoc;
+export const onSnapshot = browserStore.onSnapshot;
+export const runTransaction = browserStore.runTransaction;
+export const writeBatch = browserStore.writeBatch;
+export type Transaction = Parameters<Parameters<typeof runTransaction>[1]>[0];
+export type WriteBatch = ReturnType<typeof writeBatch>;

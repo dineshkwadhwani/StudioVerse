@@ -1,7 +1,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import type { Firestore } from "@/lib/db/firestore";
 import type { FirebaseStorage } from "@/lib/db/storage";
-import { getFunctions } from "firebase/functions";
+import type { FirebaseFunctions } from "@/lib/db/functions";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -17,5 +17,5 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 // Data now lives in Supabase; `db` is only a handle accepted by the compat layer in @/lib/db/firestore.
 export const db = {} as Firestore;
 export const storage = {} as FirebaseStorage;
-export const functions = getFunctions(app, "asia-south1");
+export const functions = {} as FirebaseFunctions;
 export default app;

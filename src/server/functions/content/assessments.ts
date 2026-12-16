@@ -1,0 +1,168 @@
+import { collection, doc, serverTimestamp } from "@/lib/db/firestore";
+import { adminDb } from "@/server/db";
+import { FnError, type FnCaller, type FnHandler } from "@/server/functions/types";
+import {
+  assessmentWriteSchema,
+  toFirestoreAssessmentData,
+  validateAssessmentBusinessRules,
+  type AssessmentWriteInput,
+} from "./assessmentSchemas";
+import { businessValidationError, promotionChanges, writeAuditLog, zodValidationError } from "./shared";
+
+function assertSuperadmin(caller: FnCaller): void {
+  if (!caller.profile) {
+    throw new FnError("permission-denied", "Superadmin profile not found.");
+  }
+  if (caller.profile.userType !== "superadmin" || caller.profile.status !== "active") {
+    throw new FnError("permission-denied", "Only active superadmins can manage Assessments.");
+  }
+}
+
+function assertImmutableFields(existing: Record<string, unknown>, incoming: AssessmentWriteInput): void {
+  const existingTenantId = typeof existing.tenantId === "string" ? existing.tenantId : null;
+  if (existingTenantId && existingTenantId !== incoming.tenantId) {
+    throw new FnError("failed-precondition", "tenantId cannot be changed after creation.");
+  }
+
+  const existingOwnershipScope = typeof existing.ownershipScope === "string" ? existing.ownershipScope : null;
+  if (existingOwnershipScope && existingOwnershipScope !== incoming.ownershipScope) {
+    throw new FnError("failed-precondition", "ownershipScope cannot be changed after creation.");
+  }
+
+  const existingOwnerEntityId = typeof existing.ownerEntityId === "string" ? existing.ownerEntityId : "";
+  if (existingOwnerEntityId !== incoming.ownerEntityId.trim()) {
+    throw new FnError("failed-precondition", "ownerEntityId cannot be changed after creation.");
+  }
+}
+
+function parseAssessment(data: Record<string, unknown>): AssessmentWriteInput {
+  const parsed = assessmentWriteSchema.safeParse(data);
+  if (!parsed.success) throw zodValidationError("Assessment", parsed.error.issues);
+  return parsed.data;
+}
+
+function buildQuestion(
+  input: AssessmentWriteInput,
+  assessmentId: string,
+  question: AssessmentWriteInput["generatedQuestions"][number],
+  displayOrder: number,
+): Record<string, unknown> {
+  return {
+    assessmentId,
+    tenantId: input.tenantId,
+    questionText: question.questionText,
+    questionType: input.renderStyle,
+    renderStyle: input.renderStyle,
+    options: question.options,
+    correctAnswers: question.correctAnswers,
+    scoringRule: question.scoringRule,
+    imageUrl: "",
+    imageDescription: question.imageDescription ?? "",
+    displayOrder,
+    weight: question.weight ?? 1,
+    tags: question.tags ?? [],
+    isActive: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export const createAssessment: FnHandler = async (data, caller) => {
+  assertSuperadmin(caller);
+  const input = parseAssessment(data);
+
+  const businessIssues = validateAssessmentBusinessRules(input);
+  if (businessIssues.length > 0) throw businessValidationError("Assessment", businessIssues);
+
+  const ref = doc({}, "assessments", input.id || undefined);
+  if ((await adminDb.getDoc(ref)).exists()) {
+    throw new FnError("already-exists", "Assessment already exists.");
+  }
+
+  const batch = adminDb.writeBatch({});
+  batch.set(ref, {
+    ...toFirestoreAssessmentData(input),
+    createdBy: caller.uid,
+    updatedBy: caller.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  input.generatedQuestions.forEach((question, idx) => {
+    batch.set(doc(collection({}, "assessmentQuestions")), buildQuestion(input, ref.id, question, idx + 1));
+  });
+  await batch.commit();
+
+  await writeAuditLog({
+    actorId: caller.uid,
+    actionType: input.status === "published" ? "assessment.created_and_published" : "assessment.created",
+    targetCollection: "assessments",
+    targetId: ref.id,
+    tenantId: input.tenantId,
+    metadata: {
+      promoted: input.promoted,
+      promotionPackageId: input.promotionPackageId,
+      promotionStatus: input.promotionStatus,
+      visibility: input.visibility,
+      publicationState: input.publicationState,
+      status: input.status,
+      questionCount: input.generatedQuestions.length,
+    },
+  });
+
+  return { id: ref.id, status: "ok" };
+};
+
+export const updateAssessment: FnHandler = async (data, caller) => {
+  assertSuperadmin(caller);
+  const input = parseAssessment(data);
+
+  if (!input.id) {
+    throw new FnError("invalid-argument", "Assessment id is required for updates.");
+  }
+
+  const businessIssues = validateAssessmentBusinessRules(input);
+  if (businessIssues.length > 0) throw businessValidationError("Assessment", businessIssues);
+
+  const ref = doc({}, "assessments", input.id);
+  const existingSnap = await adminDb.getDoc(ref);
+  if (!existingSnap.exists()) {
+    throw new FnError("not-found", "Assessment not found.");
+  }
+
+  const existing = existingSnap.data() ?? {};
+  assertImmutableFields(existing, input);
+
+  const batch = adminDb.writeBatch({});
+  batch.set(
+    ref,
+    { ...toFirestoreAssessmentData(input), updatedBy: caller.uid, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+  input.generatedQuestions.forEach((question, idx) => {
+    batch.set(
+      doc(collection({}, "assessmentQuestions")),
+      buildQuestion(input, input.id as string, question, input.existingQuestionCount + idx + 1),
+    );
+  });
+  await batch.commit();
+
+  await writeAuditLog({
+    actorId: caller.uid,
+    actionType: input.status === "published" ? "assessment.updated_or_published" : "assessment.updated",
+    targetCollection: "assessments",
+    targetId: input.id,
+    tenantId: input.tenantId,
+    metadata: {
+      promoted: input.promoted,
+      promotionPackageId: input.promotionPackageId,
+      promotionStatus: input.promotionStatus,
+      visibility: input.visibility,
+      publicationState: input.publicationState,
+      status: input.status,
+      appendedQuestionCount: input.generatedQuestions.length,
+      ...promotionChanges(existing, input, false),
+    },
+  });
+
+  return { id: input.id, status: "ok" };
+};

@@ -13,7 +13,7 @@ import {
   type QuerySnapshot,
   type QueryDocumentSnapshot,
 } from "@/lib/db/firestore";
-import { httpsCallable } from "firebase/functions";
+import { httpsCallable } from "@/lib/db/functions";
 import { db } from "@/services/firebase";
 import { sendAdminAlertToMasterSuperadmin, sendNotificationToUser, sendNotificationEmail } from "@/services/notification.service";
 import { functions } from "@/services/firebase";

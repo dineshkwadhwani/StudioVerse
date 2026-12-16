@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { adminDb } from "@/lib/firebase-admin";
+import { adminDb } from "@/server/db";
+import { collection, doc, limit, query, serverTimestamp, where } from "@/lib/db/firestore";
 import { consumeRateLimit } from "@/lib/rate-limit";
 
 type CreateReferralPayload = {
@@ -22,11 +22,9 @@ function normalizePhone(phone: string): string {
 }
 
 async function getOldestSuperAdmin(): Promise<{ id: string; name: string }> {
-  const usersSnap = await adminDb
-    .collection("users")
-    .where("userType", "==", "superadmin")
-    .limit(50)
-    .get();
+  const usersSnap = await adminDb.getDocs(
+    query(collection({}, "users"), where("userType", "==", "superadmin"), limit(50)),
+  );
 
   if (usersSnap.empty) {
     return { id: "system", name: "Super Admin" };
@@ -35,14 +33,14 @@ async function getOldestSuperAdmin(): Promise<{ id: string; name: string }> {
   const oldest = usersSnap.docs
     .slice()
     .sort((a, b) => {
-      const aMillis = a.get("createdAt")?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
-      const bMillis = b.get("createdAt")?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+      const aMillis = (a.get("createdAt") as { toMillis?: () => number } | undefined)?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+      const bMillis = (b.get("createdAt") as { toMillis?: () => number } | undefined)?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
       return aMillis - bMillis;
     })[0];
 
   return {
     id: oldest.id,
-    name: String(oldest.get("name") ?? "Super Admin"),
+    name: String(oldest.get("fullName") ?? oldest.get("name") ?? "Super Admin"),
   };
 }
 
@@ -82,9 +80,9 @@ export async function POST(req: NextRequest) {
     }
 
     const superAdmin = await getOldestSuperAdmin();
-    const referralRef = adminDb.collection("referrals").doc();
+    const referralRef = doc({}, "referrals");
 
-    await referralRef.set({
+    await adminDb.setDoc(referralRef, {
       tenantId,
       referrerUserId: superAdmin.id,
       referrerName: superAdmin.name,
@@ -97,8 +95,8 @@ export async function POST(req: NextRequest) {
       referredUserId,
       status: "referred",
       source,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
 
     return NextResponse.json({ ok: true, referralId: referralRef.id }, { headers: rateLimit.headers });
@@ -152,13 +150,11 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    await adminDb.collection("referrals").doc(referralId).set(
-      {
-        referredEmail,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const referralRef = doc({}, "referrals", referralId);
+    if (!(await adminDb.getDoc(referralRef)).exists()) {
+      return NextResponse.json({ error: "Referral not found." }, { status: 404, headers: rateLimit.headers });
+    }
+    await adminDb.updateDoc(referralRef, { referredEmail, updatedAt: serverTimestamp() });
 
     return NextResponse.json({ ok: true }, { headers: rateLimit.headers });
   } catch (error) {

@@ -10,7 +10,7 @@ import {
   type QueryConstraint,
 } from "@/lib/db/firestore";
 import {getDownloadURL, ref, uploadBytes} from "@/lib/db/storage";
-import {httpsCallable} from "firebase/functions";
+import {httpsCallable} from "@/lib/db/functions";
 import {db, functions, storage} from "@/services/firebase";
 import {
   type ProgramPromotionStatus,

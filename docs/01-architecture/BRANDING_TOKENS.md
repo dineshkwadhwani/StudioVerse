@@ -1,97 +1,35 @@
-# Tenant Branding Token System
+# Branding Tokens
 
-## Overview
+Verified against `src/lib/tenant/branding.ts`, `src/modules/tenant` (BrandingProvider), `src/lib/tenant/seo.ts`, `src/app/globals.css`.
 
-The branding token system provides a centralized, tenant-driven approach to theming and styling.
+## 1. Tenant branding tokens
 
-Instead of hardcoding colors, logos, display names, or asset paths in components, consume tokens from tenant configuration at runtime.
+`extractBrandingTokens(config)` returns: `primaryColor`, `logo`, `displayName`, `subtitle`, `pageTitle`, `pageDescription`, `contactEmail`, `privacyPolicyPath`, `termsOfServicePath`, `faviconPath`. The type also has `primaryColorDark` and `primaryColorLight`, but they are **never populated** (consumers fall back to `primaryColor`).
 
-## Key Modules
+| Tenant | primaryColor |
+|---|---|
+| coaching-studio | #01696f |
+| training-studio | #1a56db |
+| recruitment-studio | #7e3af2 |
 
-- [src/lib/tenant/branding.ts](../src/lib/tenant/branding.ts) — Core token extraction and CSS custom property generation
-- [src/lib/tenant/useBrandingTokens.ts](../src/lib/tenant/useBrandingTokens.ts) — React hook for component access
-- [src/lib/tenant/BrandingProvider.tsx](../src/lib/tenant/BrandingProvider.tsx) — Provider that injects CSS custom properties
+## 2. CSS custom properties
 
-## Usage Patterns
+`generateCSSCustomProperties` yields `--tenant-primary-color`, `--tenant-primary-color-dark`, `--tenant-primary-color-light`, `--tenant-display-name`, `--tenant-logo`. `BrandingProvider` writes them to `document.documentElement` in a `useEffect` (client-side, after hydration). `useBrandingTokens` exposes the tokens to components.
 
-### In CSS Files
+Current status: **no stylesheet or component consumes the `--tenant-*` variables** (only `branding.ts` references them). Studio colours in the UI come from the `--ed-*` tokens and component styles, so changing `primaryColor` alone does not retheme the app yet.
 
-Use CSS custom properties to reference tenant branding:
+## 3. Global token sets (`globals.css`)
 
-```css
-.header {
-  background-color: var(--tenant-primary-color);
-  background-image: var(--tenant-logo);
-}
-```
+- `--sv-*` — umbrella (root `/`) dark theme: indigo `#6366F1`, violet `#8B5CF6`, cyan `#22D3EE`, background `#08080D`, plus surface/text variants.
+- `--ed-*` — editorial light theme used by studio pages: `--ed-brand` `#0f6b95`, `--ed-brand-accent` `#2bb6d1`, `--ed-ink-*`, `--ed-bg-*`, border/shadow tokens.
 
-### In React Components
+These are shared across studios and are not yet per-tenant.
 
-Use the `useBrandingTokens` hook:
+## 4. Assets and SEO
 
-```tsx
-import { useBrandingTokens } from "@/lib/tenant/useBrandingTokens";
+- Assets: `public/tenants/{id}/` — `logo.png`, `hero1-3.png`, `bot.png`, `coin.png`, plus `programs/`, `events/`, `tools/` image folders. Helper `tenantAssetPath(tenantId, file)` → `/tenants/{id}/{file}` (default `coaching-studio`).
+- SEO: `buildTenantMetadata` in `seo.ts` produces title, description, Open Graph and Twitter metadata using `https://{domain}`; called from each tenant `layout.tsx`.
 
-export function SomeComponent() {
-  const branding = useBrandingTokens();
-  
-  return (
-    <div style={{ color: branding.primaryColor }}>
-      {branding.displayName}
-    </div>
-  );
-}
-```
+## 5. Recommended wiring (not yet implemented)
 
-### In App Shell
-
-Wrap your app with `BrandingProvider` to inject CSS custom properties globally:
-
-```tsx
-import { BrandingProvider } from "@/lib/tenant/BrandingProvider";
-
-export default function RootLayout({ children }) {
-  return (
-    <html>
-      <body>
-        <TenantProvider>
-          <BrandingProvider>
-            {children}
-          </BrandingProvider>
-        </TenantProvider>
-      </body>
-    </html>
-  );
-}
-```
-
-## Token Contract
-
-All branding tokens are defined in the `BrandingTokens` type in [src/lib/tenant/branding.ts](../src/lib/tenant/branding.ts).
-
-Current tokens:
-
-- `primaryColor` — Primary brand color
-- `primaryColorDark` / `primaryColorLight` — Color variants
-- `displayName` — Tenant display name for UI
-- `subtitle` — Tenant subtitle/tagline
-- `logo` — Logo asset path
-- `faviconPath` — Favicon path (optional)
-- `pageTitle` — SEO page title
-- `pageDescription` — SEO page description
-- `contactEmail` — Tenant contact email
-- `privacyPolicyPath` — Privacy policy route
-- `termsOfServicePath` — Terms of service route
-
-## Adding New Tokens
-
-1. Add the field to `BrandingTokens` type in `src/lib/tenant/branding.ts`
-2. Update `extractBrandingTokens` to pull from tenant config
-3. Update tenant configs in `src/tenants/*/config.ts` to provide the value
-4. Use in components via hook or CSS custom properties
-
-## Next Steps
-
-- Gradually replace hardcoded styles with tokens
-- Create a style guide showing before/after examples
-- Add validation to catch missing token definitions
+Map `--ed-brand` / `--ed-brand-accent` to `--tenant-primary-color` (and populate dark/light variants in `extractBrandingTokens`) so each studio themes from config.

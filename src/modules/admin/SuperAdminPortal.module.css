@@ -61,6 +61,10 @@
   padding: 24px;
 }
 
+.authCard .actions {
+  margin: 4px 0 16px;
+}
+
 .label {
   display: block;
   font-weight: 700;
@@ -1199,4 +1203,8 @@
   .programActions .statBADGE {
     min-width: auto;
   }
+}
+
+.authCard .actionsSplit {
+  justify-content: space-between;
 }

@@ -1,275 +1,94 @@
 # StudioVerse Architecture Overview
 
-Status: Working architecture map for local development and Copilot context.  
-Canonical source: Technical Stories Master and local docs derived from it.
+StudioVerse is a multi-tenant platform: one Next.js 16 (App Router, TypeScript) codebase serving three studios — **Coaching Studio**, **Training Studio**, **Recruitment Studio** — on a **Supabase** backend (Postgres + Auth + Storage + RLS), deployed on Vercel. The Firebase backend was replaced; a Firestore-API-compatible shim keeps most application code unchanged.
 
-## Purpose
+Related docs: `DATABASE_SPECIFICATION.md`, `AUTH_AND_ACCESS.md`, `API_AND_SERVER_FUNCTIONS_REFERENCE.md`, `StudioVerse_Technical_architecture_Master_part1.md` (frontend), `..._part2.md` (backend), `WHITE_LABEL_FOUNDATION.md`, `BRANDING_TOKENS.md`. Pre-migration docs: `docs/_archive/pre-supabase-2026-12/`.
 
-This document explains how the StudioVerse platform is structured at a high level.
+## 1. Layers
 
-StudioVerse is designed as:
+```
+Browser (React, client components)
+  └─ services/*.service.ts ──► lib/db/firestore.ts (shim, anon key + user JWT, RLS applies)
+  └─ lib/db/functions.ts   ──► POST /api/fn/<name>  (Bearer access token)
+Next.js server (Vercel)
+  ├─ src/proxy.ts            tenant host rewrite + role guard
+  ├─ src/app/api/**          route handlers (auth, admin, payments, bot, mail, cron)
+  ├─ src/server/functions/** trusted business logic (wallet, messaging, content, seeds)
+  └─ src/server/db.ts        adminDb: same shim, service-role client (bypasses RLS)
+Supabase: Postgres (jsonb document tables) · Auth (email OTP + password) · Storage · RLS · RPCs
+External: Resend (email), Razorpay (payments), Groq (AI), Telegram (diagnostics)
+```
 
-- one repository
-- one shared codebase
-- three Studio deployments
-- one shared authenticated app shell
-- separate Studio-specific landing page experiences
-- Firebase as the backend platform
-- Vercel as the primary frontend deployment platform[file:181]
+Rules: React components never touch the database directly; `src/services` is the only data-access layer; privileged/trusted logic lives in `src/server` or API routes; the service-role key never reaches the client.
 
-## Core model
+## 2. Repository layout
 
-StudioVerse supports three Studio deployments:
+| Path | Role |
+|---|---|
+| `src/app/` | Routes and layouts: `/` umbrella landing, `/{tenant}/*` studio pages, `/admin`, `/api/*`, `/test/*` |
+| `src/modules/` | Feature modules (UI + feature logic) |
+| `src/services/` | Data access per domain (`*.service.ts`) |
+| `src/hooks/` | React hooks only |
+| `src/tenants/`, `src/types/tenant.ts` | Per-studio `TenantConfig` and notification templates |
+| `src/lib/` | `db` (shim), `auth`, `supabase`, `tenant`, `payments`, `ai`, `notifications`, `validation`, `rate-limit` |
+| `src/server/` | Server-only: `functions/`, `db.ts`, `auth-admin.ts`, `notifications/`, `seed-data/` |
+| `src/proxy.ts` | Next 16 proxy (formerly middleware) |
+| `supabase/migrations/` | Eight SQL migrations (schema, RLS, storage, RPCs) |
+| `scripts/` | `bootstrap-superadmin.mjs`, `gen-db-schema.mjs`, `migrate-firestore.mts`, `seed-languages.mjs`, `build-bot-knowledge.mjs`, `reset-firestore-test.mjs` (legacy) |
 
-- Coaching Studio
-- Training Studio
-- Recruitment Studio
+## 3. Tenant model and routing
 
-The platform should reuse as much code as possible and express Studio-specific differences through configuration, labels, content config, and deployment environment values rather than code duplication.[file:181]
+Tenant configs: `coaching-studio` (coachingstudio.in), `training-studio` (training-studio.in), `recruitment-studio` (recruitment-studio.com). Stored in code (`src/tenants`) and as rows in `tenants` (status, `root_context`, wallet/lead/mail/bot config).
 
-## Deployment shape
+`src/proxy.ts`:
+1. Bypasses `/api`, `/_next`, static assets and `/admin`.
+2. Resolves tenant from the host (`resolveTenantByHost`: strips port and `www.`, matches domain or subdomain). On a tenant domain, `/` → `/{tenant}` and other paths → `/{tenant}{path}` (rewrite). Path-based access (`/coaching-studio/...`) works on any host (e.g. localhost).
+3. For protected route keys, validates the Supabase session (`resolveProxyAuth`, refreshing cookies), loads `users.user_type`, redirects to `/{tenant}/auth` (no session) or `/{tenant}/dashboard` (role not allowed). Matrix in `AUTH_AND_ACCESS.md` §7.
 
-The same repository powers three separate Vercel projects, one for each Studio deployment:
+Client-side tenant resolution (`src/lib/tenant/resolver.ts`): `NEXT_PUBLIC_TENANT_ID` / `NEXT_PUBLIC_STUDIO_TYPE`, else browser hostname. Each `app/{tenant}/layout.tsx` mounts `TenantProvider`, `BrandingProvider` and the bot widget; `TenantGate` renders "Under Construction" / offline states from the `tenants` row.
 
-- `studioverse-coaching`
-- `studioverse-training`
-- `studioverse-recruitment`
+## 4. Route map (per studio, under `/{tenant}`)
 
-The broader environment model also includes three Firebase projects:
+Public: landing, `auth`, `programs`, `events`, `tools`, `view-profile/[profileId]`, `privacy-policy` (coaching also `terms-of-service`, `promote-coach`).
+Proxy-guarded: `dashboard`, `manage-wallet`, `buy-coins`, `my-activities` (+ assessment launch/report), `manage-referrals`, `manage-users`, `manage-cohorts`, `assigned-activities`, `manage-programs`, `manage-events`, `manage-assessments`, `request-coins`.
+UI-gated: `profile`, `messages`, `search`, `development-plan`, `manage-resources`, `create-program`, `create-event`, `assign-activity`, `activities`, `view-all-activities`.
+Global: `/` (umbrella), `/admin` (superadmin portal), `/api/*`, `/test/*`.
 
-- `studioverse-dev`
-- `studioverse-staging`
-- `studioverse-prod`
+## 5. Authentication (summary)
 
-This means Studio type and environment are different concerns:
+Email OTP (6–8 digits) or email + password; first OTP login forces creating a password (`password_set` metadata flag); "Forgot password" re-verifies via OTP then resets. After sign-in the client calls `POST /api/auth/session` to load/claim/register the profile in `public.users`. Roles: `superadmin`, `company`, `professional`, `individual`. Full detail: `AUTH_AND_ACCESS.md`.
 
-- Studio type = coaching / training / recruitment
-- environment = dev / staging / prod[file:181]
+## 6. Data layer
 
-## Runtime principles
+- **Document shim** `src/lib/db/firestore.ts`: `collection/doc/query/where/orderBy/limit/getDoc(s)/setDoc/updateDoc/addDoc/deleteDoc/getCountFromServer/onSnapshot/runTransaction/writeBatch` plus `serverTimestamp/increment/arrayUnion/arrayRemove/deleteField/Timestamp`. Collection names are camelCase and map to snake_case tables; known columns map to real columns, the rest live in a `data jsonb` column. Transactions/batches go through RPC `apply_writes` with optimistic version checks. `onSnapshot` polls every 15 s (no realtime subscription).
+- Browser store: anon key + user session (RLS enforced). `adminDb` (`src/server/db.ts`): service role, server only.
+- **Storage** `src/lib/db/storage.ts`: Firebase-style `ref/uploadBytes/getDownloadURL` over Supabase Storage; first path segment becomes the bucket (camel→kebab). Profile photos at `profiles/{tenant}/{uid}/profile.{ext}`. Buckets and policies: `DATABASE_SPECIFICATION.md`.
+- Legacy: `src/services/firebase.ts` still initialises a Firebase app stub from `NEXT_PUBLIC_FIREBASE_*`; `firebase`/`firebase-admin` packages, `firestore.rules`, `storage.rules`, `firebase.json` and `tests/rules` remain from the old stack and are not part of runtime security.
 
-StudioVerse uses a shared authenticated app shell for logged-in product functionality.
+## 7. Server functions and API
 
-At the same time, each Studio has its own public landing page directory under `src/app/`, and domain rewrites map each Studio domain to its internal landing route while preserving a clean `/` URL for visitors.[file:181]
+Trusted logic is exposed via `POST /api/fn/<name>` (registry `src/server/functions/index.ts`): wallet/treasury and referral rewards, lead/message unlocking, program/event/assessment writes, and superadmin seeds. Other server endpoints live under `src/app/api` (auth, admin, payments, AI, bot, mail, cron). Catalogue with auth levels: `API_AND_SERVER_FUNCTIONS_REFERENCE.md`.
 
-## Studio boundaries
+## 8. Scheduled jobs and email
 
-Two separate configuration systems should exist:
+- Cron: `vercel.json` schedules `GET /api/cron/notifications` daily at `0 2 * * *` UTC, authenticated with `CRON_SECRET`. Jobs: bot hero, promotion and listing expiry reminders (3 and 1 day), deduped via `notification_dispatch_markers`, logged in `notification_logs`.
+- Email: Resend (`RESEND_API_KEY`). Used by managed-user welcome mail, assignment/referral mail (`services/mail.service.ts` with tenant `mail_config`/`mailTemplates`), cron reminders and `/api/mail/send`. Coaching Studio sends from the verified `coachingstudio.in` domain.
+- Supabase Auth OTP emails are sent by Supabase (configure SMTP/templates in the Supabase dashboard).
 
-1. **App-shell Studio config**
-   - drives terminology
-   - role labels
-   - feature flags
-   - branding tokens
-   - Studio-aware runtime behavior
+## 9. Environment variables (names only)
 
-2. **Landing-page content config**
-   - drives marketing copy
-   - SEO content
-   - counters
-   - benefit cards
-   - CTA copy
-   - public page sections
+| Group | Names |
+|---|---|
+| Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
+| Tenant / env | `NEXT_PUBLIC_TENANT_ID`, `NEXT_PUBLIC_STUDIO_TYPE`, `APP_ENV`, `NEXT_PUBLIC_APP_ENV` |
+| Mail / cron | `RESEND_API_KEY`, `CRON_SECRET` |
+| Payments | `RAZORPAY_MODE`, `RAZORPAY_{LIVE\|TEST}_API_KEY`, `RAZORPAY_{LIVE\|TEST}_KEY_SECRET`, per-tenant variants, `NEXT_PUBLIC_RAZORPAY_KEY_ID` |
+| AI / bot | `GROQ_API_KEY`, `GROQ_CA_CERT_PATH`, `HTTP_PROXY`, `HTTPS_PROXY`, `ELEVEN_LAB_AGENT` |
+| Diagnostics | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` |
+| Legacy | `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_ADMIN_*` |
 
-These two config layers must stay separate so app behavior and marketing content do not become mixed together.[file:181]
+Secrets are never exposed through `NEXT_PUBLIC_*`. Local development uses `.env.local`.
 
-## Repository architecture
+## 10. Testing and tooling
 
-The technical architecture expects a monorepo-style structure centered around `src/` for frontend application code and `functions/` for Firebase backend code.
-
-Important structural areas:
-
-- `src/app/` for Next.js App Router pages
-- `src/modules/` for feature modules and shared UI structure
-- `src/tenants/` for tenant runtime config and per-tenant metadata
-- `src/config/studio.ts` for resolved active studio config
-- `src/services/` for all Firestore access
-- `src/hooks/` and `src/store/` for shared app state
-- `src/lib/tenant/` for tenant resolution and host/path routing helpers
-- `src/proxy.ts` for host-based rewrite logic
-- `functions/` for trusted backend logic[file:181]
-
-## Frontend model
-
-The frontend is built with Next.js App Router and TypeScript.
-
-Key frontend rules:
-
-- all code lives under `src/`
-- studio routes currently live under tenant-prefixed paths in `src/app/<tenant-id>/`
-- tenant-prefixed paths include both landing and authenticated app-shell pages
-- shared components follow a module pattern
-- components do not call Firestore directly
-- all data access goes through the service layer[file:181]
-
-## Backend model
-
-Firebase provides the backend foundation for the platform.
-
-Core Firebase services in scope:
-
-- Firestore as the primary structured database
-- Firebase Authentication for identity
-- Firebase Storage for files and media
-- Firebase Functions Gen 2 for trusted business logic
-- Firebase Emulator Suite for local development
-
-Functions are expected to be modular, typed, deployable, and responsible for sensitive or trusted backend operations.[file:181]
-
-## Security model
-
-Security is built as a first-class architecture concern, not an afterthought.
-
-The platform uses:
-
-- authenticated access at the backend layer
-- role-aware access control
-- `studioType` data isolation
-- `professionalId` scoping for individual-level ownership
-- route protection in the app shell
-- Firestore rules for all collections
-- Functions-side validation and audit logging[file:181]
-
-## Role model
-
-The RBAC model uses four stable internal roles:
-
-- `superadmin`
-- `company`
-- `professional`
-- `individual`
-
-These roles stay stable in code and Firestore, while user-facing labels can vary by Studio through configuration. A user may also hold multiple roles, and permissions are additive except where superadmin overrides apply.[file:181]
-
-## Data model direction
-
-The backend architecture already assumes a 25-collection Firestore model.
-
-Core examples include:
-
-- `users`
-- `userContexts`
-- `companies`
-- `cohorts`
-- `programs`
-- `tools`
-- `assignments`
-- `reports`
-- `notifications`
-- `auditLogs`
-- `studioConfig`
-- `payments`
-
-This collection model supports identity, RBAC, content, delivery, reporting, auditability, and future monetisation paths.[file:181]
-
-## Environment model
-
-Environment isolation is mandatory.
-
-The project separates:
-
-- local development and feature work in `studioverse-dev`
-- QA and stakeholder review in `studioverse-staging`
-- live traffic in `studioverse-prod`
-
-The app should always connect to the correct Firebase project for the active environment, and data must not bleed across environments.[file:181]
-
-## Local development model
-
-Local development should rely on documented setup conventions and the Firebase Emulator Suite.
-
-The project expects:
-
-- reproducible local setup from README
-- `.env.example` as the environment template
-- `NEXT_PUBLIC_STUDIO_TYPE` for local app-shell Studio switching
-- emulator-based local backend work
-- linting, type-checking, and clean builds as baseline engineering expectations[file:181]
-
-## Routing model
-
-Routing follows the Next.js App Router structure.
-
-Important route rules:
-
-- tenant entrypoints are `/coaching-studio`, `/training-studio`, and `/recruitment-studio`
-- shared app-shell pages are exposed under each tenant prefix (for example `/training-studio/dashboard`)
-- root (`/`) and shared tenant paths are resolved via host-based rewrites in `src/proxy.ts`
-- typed route constants should be used instead of magic strings[file:181]
-
-## Service and logic boundaries
-
-StudioVerse deliberately separates UI, services, and backend logic.
-
-Working boundary rules:
-
-- components render UI
-- hooks coordinate client behavior
-- services perform Firestore access
-- Functions handle trusted backend workflows
-- shared config controls Studio-specific variation
-- security rules enforce data access independently of client behavior[file:181]
-
-## Technical epic map
-
-The technical foundation is organized like this:
-
-- `T0` — project setup, tooling, env conventions, README, branch strategy
-- `T1` — Firebase backend setup, rules baseline, emulators, Functions, collections, logging
-- `T2` — frontend architecture, folders, routes, stores, services, utilities, forms
-- `T3` — deployment and DevOps, Vercel projects, env vars, CI/CD, rollback
-- `T4` — security and access control, RBAC, guards, full Firestore rules, audit logs, PII handling
-- `T5` — Studio config architecture, terminology, branding, feature flags, config-driven differences[file:181]
-
-## Current status
-
-The technical status currently stands as:
-
-- `T0` done
-- `T1` in progress
-- `T2` in progress
-- `T3` in progress
-- `T4` in progress
-- `T5` in progress
-
-Implementation has moved beyond initial scaffolding: tenant-prefixed routing, domain-aware rewrites, shared app-shell wrappers, and assessment runtime/report flows are present in code and actively evolving.[file:181]
-
-## Local docs map
-
-The local docs set should be read roughly in this order:
-
-- `docs/E0.md`
-- `docs/E1.md`
-- `docs/T0.md`
-- `docs/T1.md`
-- `docs/T2.md`
-- `docs/T3.md`
-- `docs/T4.md`
-- `docs/T5.md`
-
-This overview exists to connect those docs into one mental model instead of treating them as isolated files.[file:181]
-
-## Practical rule for contributors
-
-When adding code to StudioVerse, default to these choices:
-
-- shared code first
-- config over branching
-- service layer over direct Firestore access
-- Functions for trusted logic
-- rules and guards for security
-- environment isolation by default
-- typed constants over string literals
-- modular structure over ad hoc files[file:181]
-
-## Use this document
-
-Use this file as the first-stop summary when:
-
-- onboarding a developer
-- prompting Copilot
-- reviewing architecture decisions
-- deciding where new code belongs
-- checking whether a change belongs in config, services, frontend modules, or Functions
-
-For implementation detail, the source of truth should then move to the relevant local epic doc.[file:181]
+`npm test` (vitest), Playwright e2e, `npx tsc --noEmit`, `npm run build`. Types for tables are generated by `scripts/gen-db-schema.mjs` into `src/lib/db/schema.generated.ts`. Tests under `tests/rules` target the old Firestore emulator and are outdated.

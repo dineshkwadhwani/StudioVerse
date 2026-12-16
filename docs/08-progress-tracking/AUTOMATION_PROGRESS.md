@@ -1,158 +1,89 @@
-# StudioVerse — Automation Suite Progress
+# StudioVerse — Project Progress Tracker
 
-Tracker for the test automation rollout. One line per phase; updated at the end of each session.
+Last updated: December 2026. Code is the source of truth; see `docs/04-technical-stories/markdown/Technical_stories_Master.md` for story-level status.
 
-## Phase status
+## 1. Headline
 
-## ✅ Sanity Suite — first complete pass (2026-05-11)
+- Platform has been migrated from Firebase to Supabase (Postgres + RLS + Auth + Storage); Vercel hosts Next.js 16.
+- Migration phases 0–6 are done; Phase 7 (testing/RLS hardening) is next; Phase 8 (production cutover + Firebase removal) follows.
+- Biggest risks: client-writable wallets (F-1) and unauthenticated mail/AI/test/payment routes (F-2..F-4). See `docs/06-quality-testing/markdown/RULES_AUDIT_2026-12.md`.
+- Test automation is stale: rules and e2e suites still target the Firebase emulator and phone OTP.
 
-The first full pass of end-to-end coverage across all four actors. **30 tests, 0 skipped, 0 failed.** This is now the canonical "sanity suite" — the regression run we'll execute before any product change merges.
+## 2. Migration phases (T6)
 
-### Run it
+| Phase | Scope | Status |
+|-------|-------|--------|
+| 0 | Discovery, target design | ✅ Done |
+| 1 | Project setup, env, client/server Supabase helpers | ✅ Done |
+| 2 | Schema (37 tables), RLS, storage, grants (`supabase/migrations/…01–05`) | ✅ Done |
+| 3 | Auth: email OTP + password, session bootstrap, `claim_invitation` | ✅ Done (3b fixes applied) |
+| 4 | Data-access shim (`src/services/firebase.ts` facade → Supabase, `apply_writes`) | ✅ Done |
+| 5 | Server functions (`/api/fn/[name]`), cron notifications, treasury trigger (`…07`) | ✅ Done |
+| 6 | ETL `scripts/migrate-firestore.mts` (users 13, wallets 14, tx 29, 67 storage objects) | ✅ Done (6b fixes: tenant `data` column `…08`) |
+| 7 | Testing, RLS hardening (wallets, open policies), mail domain unification | ⏳ Next |
+| 8 | Prod cutover with write freeze, Firebase removal, Resend key rotation | ⏳ Planned |
 
-```bash
-npm run sanity           # the whole suite, headless
-npm run sanity:headed    # watch it run in a real browser
-npm run sanity:debug     # Playwright inspector, step-by-step
-npm run sanity:report    # open the last HTML report
-```
+Runbook: `docs/05-deployment/SUPABASE_PROD_ROLLOUT_RUNBOOK.md`.
 
-You can also scope to one actor or one test:
+## 3. Epic status (technical)
 
-```bash
-npx playwright test e2e/superadmin/         # just SA tests
-npx playwright test e2e/coach/assign-program.spec.ts   # one file
-npx playwright test --grep "Cohort"         # match by test name
-```
+| Epic | Area | Status |
+|------|------|--------|
+| T0 | Repo, tooling | ✅ Done; Prettier and commitlint gaps |
+| T1 | Backend (Supabase) | ✅ Done; wallet policy hardening pending |
+| T2 | Frontend architecture | 🟡 Mostly done; no `error.tsx`, no client stores |
+| T3 | Deployment | 🟡 Vercel + daily cron; no CI |
+| T4 | Security | 🟡 Known gaps F-1..F-13 |
+| T5 | White-label / studio config | ✅ Done; only `coaching-studio` tenant row exists in DB |
+| T6 | Firebase → Supabase migration | 🟡 7 of 20 stories done |
 
-### Coverage snapshot
+Totals: T0–T5 = 58 stories (40 done, 16 partial, 2 gap); T6 = 20 stories (7 done, 13 planned).
 
-| Actor | Tests | Outcome |
-|---|---:|---|
-| SuperAdmin | 13 | ✅ all green |
-| Company | 5 | ✅ all green |
-| Coach (Professional) | 8 | ✅ all green |
-| Individual | 4 | ✅ all green |
-| **Total** | **30** | **✅ all green** |
+## 4. Functional status
 
-### Phase status
+Functional epics are implemented in code on Supabase, including role-aware dashboards, wallets/treasury, programs/events/assessments, search and messaging, development plans. Verification of each against the migrated backend is part of Phase 7.
 
-| Phase | Status | Date | Notes |
-|---|---|---|---|
-| 0. Foundation | ✅ Complete | 2026-05-10 | Vitest + Playwright + rules-unit-testing wired; sanity tests pass on all three layers. |
-| 1. Sanity suite — all actors | ✅ 30 passing | 2026-05-11 | Full per-actor coverage. See breakdown above. |
-| 2. Functions integration | Not started | — | |
-| 3. Deeper E2E (edge cases, negative paths) | Not started | — | |
-| 4. CI hookup | Not started | — | Currently solo-local. |
-| 5. Coverage + TESTING_GUIDE.md | Not started | — | |
+## 5. Test automation status
 
-## Phase 0 — what's runnable now
+| Layer | State |
+|-------|-------|
+| Unit (`tests/unit`) | Sanity test only |
+| Rules (`tests/rules`) | Stale (Firebase emulator) — rewrite as RLS tests |
+| E2E (`e2e/**`, 30 tests from 2026-05-11) | Stale (Firebase + phone OTP `000000`); not runnable against Supabase |
+| Manual packs | Current — `docs/06-quality-testing/markdown/` |
+| CI | None |
 
-| Layer | Command | Pre-req |
-|---|---|---|
-| Unit | `npm test` or `npm run test:unit` | none — runs immediately |
-| Rules | `npm run test:rules` | `npm run emulator` running in another terminal |
-| Sanity (full E2E) | `npm run sanity` | none (Playwright auto-starts `npm run dev`) |
-| Watch unit | `npm run test:watch` | none |
-| Headed Sanity | `npm run sanity:headed` | none |
+Plan: `docs/06-quality-testing/markdown/QUALITY_PLAN.md`. Scripts: `npm run test`, `test:unit`, `test:rules`, `sanity*` (Firebase-era `emulator`, `db:reset:test*` to be removed in Phase 8).
 
-## Phase 0 — files added
+### Automation rollout
 
-- `package.json` — devDeps + scripts
-- `vitest.config.ts`
-- `playwright.config.ts`
-- `tests/helpers/emulator.ts` — emulator constants + reachability check
-- `tests/helpers/seed.ts` — fixture skeletons (populated in Phase 1)
-- `tests/helpers/auth.ts` — sign-in skeleton (populated in Phase 1)
-- `tests/unit/sanity.test.ts` — Vitest wiring proof
-- `tests/rules/sanity.test.ts` — rules-unit-testing wiring proof
-- `e2e/sanity.spec.ts` — Playwright wiring proof
-- `.gitignore` — added `playwright-report/`, `test-results/`, `.vitest-cache/`, `.npm-cache/`
-- `docs/AUTOMATION_PROGRESS.md` — this file
+| Step | Status |
+|------|--------|
+| A. Rewrite auth helper (Supabase password/OTP) | ⏳ Not started |
+| B. Port sanity suite (SuperAdmin 17, Company 8, Coach 12, Individual 8, cross-role 1 specs) | ⏳ Not started |
+| C. RLS test pack | ⏳ Not started |
+| D. API/function tests | ⏳ Not started |
+| E. CI hookup | ⏳ Not started |
 
-## Phase 0 — verified
+## 6. Open P0 items
 
-- ✅ Vitest unit sanity (2/2 passing) — alias `@` resolves to `src/`.
-- ✅ Vitest rules sanity (2/2 passing) — `firestore.rules` loads, signed-in/out paths verified.
-- ✅ Playwright E2E sanity (2/2 passing) — dev server auto-starts; `domcontentloaded` waits avoid Next.js dev recompile timeouts.
+1. Remove permissive wallet client-write policies (F-1).
+2. Authenticate or remove `/api/mail/send`, `/api/test/*`, AI and payment routes (F-2, F-3, F-4, F-8).
+3. Decide production Supabase project (promote existing vs new) — runbook §1.
+4. Set Supabase Email OTP length consistently and configure Resend SMTP on `thestudioverse.in`.
+5. Unify mail domain (`coachingstudio.in` vs `thestudioverse.in`).
+6. Restore a working e2e auth helper.
 
-## Phase 1 — what's runnable now
+## 7. Decision log
 
-Full run:
+| Date | Decision |
+|------|----------|
+| 2026-05 | Firebase sanity suite (30 tests) completed; later retired by migration |
+| 2026-12 | Migrate to Supabase; email is identity, phone is profile-only |
+| 2026-12 | Auth by email OTP + password; superadmin only at `/admin` |
+| 2026-12 | ETL merged duplicate Mukesh Agarwal; wallet totals verified 100130/100000/130 |
+| 2026-12 | Old docs snapshotted to `docs/_archive/pre-supabase-2026-12/` |
 
-```bash
-npx playwright test e2e/superadmin/    # 10 passed · 3 skipped · ~1.3 min
-```
+## 8. Firebase leftovers to remove in Phase 8
 
-| # | Test | File | Status |
-|---|---|---|---|
-| 1a | SA · Wallet · Assign 500 credits → Company (Narendra) | `wallet-assign-credits.spec.ts` | ✅ |
-| 1b | SA · Wallet · Assign 500 credits → Coach (Dinesh) | `wallet-assign-credits.spec.ts` | ✅ |
-| 1c | SA · Wallet · Assign 500 credits → Individual (Kartik) | `wallet-assign-credits.spec.ts` | ✅ |
-| 2 | SA · Resources · Create Program (with coin.png) | `create-program.spec.ts` | ✅ |
-| 3 | SA · Resources · Create Event (with coin.png) | `create-event.spec.ts` | ✅ |
-| 4 | SA · Resources · Edit Assessment (shortDescription, then revert) | `edit-assessment.spec.ts` | ✅ |
-| 5 | SA · Earning Packages · Create Credit Package | `create-credit-package.spec.ts` | ✅ |
-| 6 | SA · Earning Packages · Create Listing Package (Program) | `create-listing-package.spec.ts` | ✅ |
-| 7 | SA · Earning Packages · Create Promotion Package (Event) | `create-promotion-package.spec.ts` | ✅ |
-| 10 | SA · Earning Packages · Create Bot Hero Package (4 weeks = 1 month) | `create-bot-hero-package.spec.ts` | ✅ |
-| 8 | SA · Resources · Edit Program (draft mode, no publish) | `edit-program-attach-listing-package.spec.ts` | ✅ |
-| 9 | SA · Resources · Edit Event (draft mode, no promote) | `edit-event-attach-promotion-package.spec.ts` | ✅ |
-| - | SA · Users · Create Company (legacy) | `create-company.spec.ts` | ⚠️ Skipped — Narendra is pre-provisioned |
-
-## Phase 1 — Company suite
-
-| # | Test | File | Status |
-|---|---|---|---|
-| C-1 | Company · Create Program | `e2e/company/create-program.spec.ts` | ⚠️ Skipped — product gap (UI shows alert "Create program feature coming soon") |
-| C-2 | Company · Create Event | `e2e/company/create-event.spec.ts` | ⚠️ Skipped — product gap (UI shows alert "Create event feature coming soon") |
-| C-3 | Company · Manage Users · Add Coach (associate Dinesh) | `e2e/company/add-coach.spec.ts` | ✅ |
-| C-4 | Company · Manage Users · Add Coachee (associate Kartik) | `e2e/company/add-coachee.spec.ts` | ✅ |
-| C-5 | Company · Manage Cohorts · Create Cohort with Coach Shilpa + Kartik + Kiran (status: active) | `e2e/company/create-cohort.spec.ts` | ✅ |
-
-### Known gaps surfaced by the Company suite
-
-1. **Company-side Program/Event creation is not implemented.** Both buttons currently fire `alert("Create … feature coming soon")` — no form path to exercise. SA-side create flow is covered.
-2. **Cohort + coach-assignment rule** (resolved 2026-05-11): originally blocked by a `/users` update rule that compared `currentCompanyId()` (== Company's own `associatedCompanyId`, which is null) instead of the Company's own uid. User patched the rule and C-5 now passes with the full original scope.
-
-### Notes on #8 and #9 scope
-
-Per user direction 2026-05-11, scope was scaled back from "attach a Listing/Promotion Package" to "edit a field and save in draft mode". Reason: the Listing/Promotion Package selectors are gated behind "Publish now" / "Promote now" — ticking either triggers a Cloud Function validation cascade that an Admin-SDK-bootstrapped fixture doesn't satisfy. With the gate unchecked, the simpler edit-and-save path works.
-
-Both tests create the resource via the UI inside the test (rather than direct Admin SDK write), then drive the Edit form. They also assert the resource appears on the Manage page list, not just in Firestore.
-
-To restore the original attach-package scope later: in `beforeAll`, drive the Create form once via the UI to produce a schema-compliant draft, then tick Publish/Promote in the test and pick a package. Track as a follow-up if needed.
-
-## Phase 1 — non-test files added in this session
-
-- `tests/fixtures/test-phones.ts` — canonical 6-phone fixture + OTP constant.
-- `tests/helpers/playwright-auth.ts` — `signInAs(page, key)` for the public phone-OTP flow with retry-on-recaptcha-not-ready.
-- `tests/helpers/admin-firestore.ts` — Firebase Admin SDK helpers: `findUsersByPhone`, `deleteUserAndWalletByPhone`, `getWalletStateForUser`.
-- `src/services/firebase.ts` — added gated `appVerificationDisabledForTesting=true` when `NEXT_PUBLIC_E2E=true` (test-only; never in dev/prod).
-- `playwright.config.ts` — webServer command sets `NEXT_PUBLIC_E2E=true`; `reuseExistingServer: false` to guarantee env injection.
-
-## Phase 0 — known knobs
-
-- Playwright `goto()` calls use `waitUntil: "domcontentloaded"` (not the Playwright default `load`) because Next.js dev mode never settles "load" cleanly — HMR / preload chunks keep the network busy.
-- `playwright.config.ts` `navigationTimeout: 60_000` — accommodates Next.js cold-compile on first request to a route. Tighten later if/when E2E runs against a built `next start`.
-
-## Decisions baked in
-
-- **Test layout**: `tests/unit/`, `tests/rules/`, `e2e/` (separate folders, not colocated).
-- **Emulator targets**: local only. No reads/writes against `studioverse-test` from tests.
-- **Playwright browsers**: Chromium only for now; add WebKit/Firefox later if needed.
-- **CI**: deferred — solo local workflow until user opts in.
-- **Test project ID**: `studioverse-test-local` (rules-unit-testing sandbox; never touches real Firebase project).
-
-## Next session — Phase 1 starting points
-
-When you're ready, suggested order:
-
-1. Wallet integrity unit tests — `transferCoins`, `assignCoins`, ledger reconciliation.
-2. Rules tests for the recently-fixed surfaces:
-   - `walletTransactions` read/create (May 9–10 fixes).
-   - `assessmentReports` read (May 9 fix).
-   - `wallets` company-credit arm (May 9 fix).
-3. Auth/registration unit tests — saveUserProfile, registration bonus.
-
-Each of these maps to specific cases in `TEST_CASES.md`.
+`firebase.json`, `firestore.rules(.bak)`, `firestore.indexes.json`, `storage.rules`, `functions/`, `firestore-debug.log`, `firebase`/`firebase-admin` dependencies, env vars `FIREBASE_*`/`NEXT_PUBLIC_FIREBASE_*`/`PRD_*`.

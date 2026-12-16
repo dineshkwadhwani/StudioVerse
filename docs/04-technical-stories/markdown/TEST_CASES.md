@@ -1,6 +1,6 @@
 )# StudioVerse — Coaching Studio MVP · Test Cases
 
-**Studio:** Coaching · **Generated:** May 2026 · **Roles:** SA = SuperAdmin · C = Company · P = Professional (Coach) · I = Individual
+**Studio:** Coaching · **Rewritten:** December 2026 (Supabase) · **Roles:** SA = SuperAdmin · C = Company · P = Professional (Coach) · I = Individual
 
 ## Legend
 - **[A]** — Automatable (unit, integration, e2e Playwright/Cypress).
@@ -12,21 +12,31 @@
 
 ## 1. Authentication & Registration
 
-- **AUTH-001** [A] Phone OTP login succeeds with valid Firebase test phone + correct OTP.
-- **AUTH-002** [A] Phone OTP login fails with invalid OTP and surfaces "Invalid code" message.
-- **AUTH-003** [A] reCAPTCHA verifier loads on auth page (visible v2 in AuthWizard).
-- **AUTH-004** [A] Self-registration as Company creates user doc with `userType=company` and tenantId.
-- **AUTH-005** [A] Self-registration as Professional creates user doc + wallet with registration bonus credits.
-- **AUTH-006** [A] Self-registration as Individual creates user doc + wallet with registration bonus credits.
-- **AUTH-007** [A] SuperAdmin self-registration is blocked from the auth page.
-- **AUTH-008** [A] Existing-phone login does not duplicate-create the user document.
-- **AUTH-009** [A] Login redirects role correctly: SA → SA portal, others → studio dashboard.
-- **AUTH-010** [A] Session storage keys (`cs_uid`, `cs_profile_id`, `cs_role`) populate after successful login.
-- **AUTH-011** [M] Sign-out clears session storage and redirects to public landing.
-- **AUTH-012** [A] Auto-referral processing fires on first sign-in if user was previously referred.
-- **AUTH-013** [M] Visual: AuthWizard 5-phase progress UI renders correctly on mobile + desktop.
-- **AUTH-014** [A] LoginRegisterModal alternative flow writes user doc (note: known gap — does not call `saveUserProfile()`).
-- **AUTH-015** [A] Direct-URL access to authenticated page when signed out redirects to auth (where guards exist).
+Identity is **email**; sign-in is email OTP or email + password (Supabase Auth). Phone is a profile field only.
+
+- **AUTH-001** [A] Email OTP: request a code for a registered email → code mail arrives (Resend/`thestudioverse.in`); verifying the correct code signs the user in and lands on the studio dashboard.
+- **AUTH-002** [A] Email OTP: wrong or expired code is rejected with a friendly message (no raw backend error).
+- **AUTH-003** [A] Email OTP accepts a 6-, 7- or 8-digit code (dashboard Email OTP Length may be 6 or 8); fewer than 6 digits is rejected client-side.
+- **AUTH-004** [A] Password login: valid email + password signs in (default phase `login-password`).
+- **AUTH-005** [A] Password login: wrong password shows a friendly "incorrect email or password" message; account is not locked out of OTP.
+- **AUTH-006** [A] First sign-in by OTP for a user with no password shows the set-password gate; password shorter than `MIN_PASSWORD_LENGTH` (8) or mismatched confirmation is rejected; success sets `user_metadata.password_set`.
+- **AUTH-007** [A] Forgot password: "login by code" in reset mode → verify OTP → set new password → can sign in with the new password.
+- **AUTH-008** [A] Too many OTP requests surfaces the translated "Too many attempts" message and does not crash the modal.
+- **AUTH-009** [A] Self-registration as Company creates `users` row with `user_type=company`, correct `tenant_id`, wallet and registration bonus.
+- **AUTH-010** [A] Self-registration as Professional creates user + wallet + registration bonus (credited once).
+- **AUTH-011** [A] Self-registration as Individual creates user + wallet + registration bonus (credited once).
+- **AUTH-012** [A] `/api/auth/register` rejects `userType=superadmin`, unknown `tenantId`, and ignores any client-supplied email (email always comes from the session).
+- **AUTH-013** [A] `/api/auth/session` claims a pending invitation by email (`claim_invitation`) exactly once; second call returns the existing profile.
+- **AUTH-014** [A] Signing in at studio B with an account registered at studio A returns `wrong-studio` and guides the user; superadmin may sign in anywhere.
+- **AUTH-015** [A] Superadmin signing in through a studio modal is signed out and shown a link to `/admin`; `/admin` login works with password and with OTP.
+- **AUTH-016** [A] Superadmin cannot self-register from any public page (invite/bootstrap only).
+- **AUTH-017** [A] Existing-email login never creates a duplicate `users` row (one account per email; ETL-merged duplicates verified).
+- **AUTH-018** [A] Role redirect: superadmin → `/admin`; company/professional/individual → `/<tenant>/dashboard`.
+- **AUTH-019** [A] Protected route while signed out redirects to `/<tenant>/auth` (proxy); wrong role redirects to `/<tenant>/dashboard`.
+- **AUTH-020** [A] Auto-referral processing fires on first sign-in of a previously referred email (`processReferralJoinWithTreasury`).
+- **AUTH-021** [M] Sign-out clears session storage and returns to the public landing.
+- **AUTH-022** [M] Visual: login/registration modal phases render correctly on mobile and desktop; admin login "Sign In" / "OTP Login" row alignment.
+- **AUTH-023** [M] OTP email deliverability and rendering (Gmail/Outlook); sender is the `thestudioverse.in` identity, not spam-foldered.
 
 ## 2. Tenant Management (SA)
 
@@ -41,7 +51,9 @@
 - **TEN-009** [A] SA sets `leadConfig` per-type fees; `resolveLeadUnlockFee()` returns correct value.
 - **TEN-010** [A] Disabling lead type via toggle returns 0 fee from resolver.
 - **TEN-011** [A] Treasury wallet auto-created at tenant creation with `treasury::<tenantId>` id and `superAdminOpeningCoins` balance.
-- **TEN-012** [A] Non-SA users cannot read or write tenant docs (rules enforce).
+- **TEN-012** [A] Non-SA users can read but cannot write `tenants` (RLS `tenants_write` superadmin-only); anon read allowed for public landing.
+- **TEN-013** [A] Editing a tenant round-trips `tenantId`/`tenantName` (shim aliases to `id`/`name`) without error; extra fields persist in `tenants.data`.
+- **TEN-014** [A] Creating a tenant offers the 5 competency templates even before a tenant id is typed; on save, frameworks are seeded and re-keyed `<tenantId>__<template>`.
 
 ## 3. User Management
 
@@ -49,15 +61,15 @@
 - **USR-002** [A] Company creates Professional via Manage Users — `associatedCompanyId` stamped to company uid; wallet created with 0 opening (no registration bonus for company-onboarded coaches).
 - **USR-003** [A] Company creates Individual — `associatedCompanyId` set; wallet has registration bonus.
 - **USR-004** [A] Professional creates Individual — `associatedProfessionalId` set to coach uid.
-- **USR-005** [A] Cross-tenant user listing is blocked for non-SA roles via rules.
-- **USR-006** [A] User edits own profile — `userType`, `role`, `tenantId`, association fields immutable from client (rules block).
-- **USR-007** [A] Auto-provisioning: assigning to an unknown phone creates an Individual + wallet on-the-fly.
-- **USR-008** [A] Phone-deduplication: scoped-create rejects a phone already on the platform within tenant.
+- **USR-005** [A] Cross-tenant user listing is blocked for non-SA roles (**currently NOT enforced by RLS** — `users_select` is open to authenticated; test is expected to fail until US-T6-13).
+- **USR-006** [A] User edits own profile — `userType`, `role`, `tenantId`, association fields immutable from client (RLS guard trigger `guard_user_columns` rejects).
+- **USR-007** [A] Auto-provisioning: assigning to an unknown email creates an Individual + wallet on-the-fly (invitation/auth user ensured via `ensureAuthUserByEmail`).
+- **USR-008** [A] Email-deduplication: scoped-create rejects an email already on the platform (one account per email); `create-scoped` requires an email.
 - **USR-009** [A] Profile picture upload succeeds; URL persisted on user doc.
 - **USR-010** [A] Profile completion % updates as required fields are filled.
 - **USR-011** [A] `assignmentEligible` becomes true only when mandatory profile fields are complete.
 - **USR-012** [M] Visual: long names, special characters, RTL email render correctly in Manage Users list.
-- **USR-013** [A] Role-escalation attempt (client write changing `userType` to superadmin) is rejected by rules.
+- **USR-013** [A] Role-escalation attempt (client write changing `userType` to superadmin) is rejected by RLS/guard trigger.
 - **USR-014** [A] SA delete user soft-deletes/de-activates and removes from listing.
 - **USR-015** [A] Listing pagination/search across users works (if implemented).
 
@@ -73,7 +85,7 @@
 - **PRG-008** [A] Unpublishing removes program from public lists.
 - **PRG-009** [A] `expiresAt` past expiry hides program from public lists.
 - **PRG-010** [A] Catalog visibility scope (platform/company/professional) gates listing in scope correctly.
-- **PRG-011** [A] Functions Zod validation rejects malformed program payloads.
+- **PRG-011** [A] `/api/fn` content handlers' Zod validation rejects malformed program payloads.
 - **PRG-012** [M] Visual: program detail page renders all fields with proper formatting.
 
 ## 5. Events
@@ -103,18 +115,18 @@
 - **ASMT-012** [M] AI report content is coherent, on-template, and references attempt answers (Groq llama-3.3-70b).
 - **ASMT-013** [A] Re-completing same assignment supersedes the prior report (or appends per design).
 - **ASMT-014** [M] Visual: report sections render per template (10 templates × at least one assessment each).
-- **ASMT-015** [A] Functions validation rejects assessment without questions on publish.
+- **ASMT-015** [A] `/api/fn` validation rejects assessment without questions on publish.
 - **ASMT-016** [A] AI report generation is asynchronous; UI shows "preparing" then resolves.
 
 ## 7. Assignments
 
 - **ASGN-001** [A] Coach assigns Program to known Individual — assignment created, wallet debit recorded.
-- **ASGN-002** [A] Coach assigns to unknown phone — Individual auto-provisioned with wallet.
+- **ASGN-002** [A] Coach assigns to unknown email — Individual auto-provisioned with wallet.
 - **ASGN-003** [A] Cohort assignment debits members × creditsRequired atomically (all-or-none).
 - **ASGN-004** [A] Insufficient wallet blocks assignment with clear message.
 - **ASGN-005** [A] Self-assignment exempt from creator-earnings (treasury path).
 - **ASGN-006** [A] Recommendation flow creates `status=recommended` assignment without debit.
-- **ASGN-007** [A] Status transitions: assigned → in_progress → completed allowed by rules.
+- **ASGN-007** [A] Status transitions: assigned → in_progress → completed allowed by RLS (`assignments_update`: assigner/assignee/superadmin).
 - **ASGN-008** [A] Cancelling assignment refunds the debit per `returnDebitsToTreasury` trigger semantics.
 - **ASGN-009** [A] My Activities lists only assignments where current user is assignee.
 - **ASGN-010** [A] Assigned Activities lists only assignments where current user is assignor.
@@ -159,7 +171,7 @@
 
 ## 10. Referrals
 
-- **REF-001** [A] User creates referral by phone/email → `referrals` doc created with `tenantId`.
+- **REF-001** [A] User creates referral by email → `referrals` row created with `tenantId`.
 - **REF-002** [A] Status flow: referred → reminded → joined.
 - **REF-003** [A] Reminder sent updates lastRemindedAt; reminder count increments.
 - **REF-004** [A] Joined status fires referral bonus on referrer + registration bonus on joiner.
@@ -236,7 +248,7 @@
 - **SRCH-001** [A] Search on Programs by keyword returns matching name/description.
 - **SRCH-002** [A] Search on Events matches name/description/city.
 - **SRCH-003** [A] Search on Coaches matches name/headline/bio/credentials/certifications.
-- **SRCH-004** [A] Individual searcher does not see Individuals category (per rules).
+- **SRCH-004** [A] Individual searcher does not see Individuals category (per tenant search config).
 - **SRCH-005** [A] Company/Professional searcher does not see Companies category.
 - **SRCH-006** [A] Searcher sees only **unassociated** Individuals/Coaches per association protection rule.
 - **SRCH-007** [A] Lead tile shows Locked when fee > 0 and not yet unlocked; Unlocked otherwise.
@@ -308,8 +320,8 @@
 - **NFR-001** [A] Build succeeds on `next build` for all studios.
 - **NFR-002** [A] Type-check (`tsc --noEmit`) passes with strict mode.
 - **NFR-003** [A] Lint passes with no errors.
-- **NFR-004** [A] Firestore rules unit-tests (`@firebase/rules-unit-testing`) cover wallets, walletTransactions, assessmentReports, users.
-- **NFR-005** [A] Firebase Functions handlers covered by unit tests for happy + failure paths.
+- **NFR-004** [A] RLS tests (against a Supabase test DB) cover wallets, wallet_transactions, assessment_reports, users, development_plans, coin_requests, messages — **to be written (US-T6-08); current `tests/rules` still target the Firebase emulator and are stale.**
+- **NFR-005** [A] `/api/fn/[name]` handlers (`src/server/functions/**`) covered by tests for happy + failure paths (unauthenticated → 401, unknown name → 404, `FnError` details propagate).
 - **NFR-006** [M] Manual security review on rule diff before each prod deploy.
 - **NFR-007** [M] Cross-browser smoke (Chrome / Safari / Firefox) at each release.
 - **NFR-008** [M] Mobile responsive smoke (iOS Safari / Android Chrome) at each release.
@@ -317,7 +329,7 @@
 - **NFR-010** [M] Email rendering smoke (Gmail, Outlook web) for one notification per category.
 - **NFR-011** [A] Performance budget: landing TTI < 3s on Vercel preview.
 - **NFR-012** [A] No client-side leakage of secrets (scan bundle).
-- **NFR-013** [A] Tenant isolation: cross-tenant reads/writes blocked by rules (regression).
+- **NFR-013** [A] Tenant isolation: cross-tenant reads/writes blocked by RLS (**aspirational — see US-T6-13**).
 
 ## 25. Regression — Recently-Fixed Issues (May 2026)
 
@@ -326,6 +338,21 @@
 - **REG-003** [A] Individual user can read own assessment report on first open (May 9 service+rule fix).
 - **REG-004** [A] Coach/assignor can read assignee's assessment report when linked via assignment (May 9 fix).
 - **REG-005** [A] Company user can list `walletTransactions` for an associated coach in coin-request flow (May 10 rule fix).
+- **REG-006** [A] Tenant edit no longer crashes with `reading 'trim'` (tenants `id`/`name` aliasing, Dec 2026).
+- **REG-007** [A] Competency framework dropdown is populated when creating a tenant (templates in `src/config/competency-templates.ts`).
+- **REG-008** [A] OTP box accepts 8-digit codes (Supabase default) — regression for the 6-digit-only input.
+- **REG-009** [A] ETL re-run is idempotent: row counts, wallet totals (issued 100130 / available 100000 / utilised 130) and ledger-vs-balance unchanged; zero `firebasestorage` URLs in data.
+- **REG-010** [A] `return_debits_to_treasury` trigger credits the treasury exactly once per user debit (marker `treasury-return-<tx>`); disabled during ETL load, re-enabled after.
+- **REG-011** [A] `next/image` renders Supabase storage URLs (host allowed in `next.config.ts`).
+
+## 26. Supabase / Platform (new)
+
+- **SUP-001** [A] `apply_writes` RPC: version conflict returns `{ok:false, conflict}`; success applies all writes atomically.
+- **SUP-002** [A] `claim_invitation` is service-role only (anon/authenticated cannot execute).
+- **SUP-003** [A] Storage: `profiles` write allowed only to the owner folder; `tenants`/package buckets superadmin-write; public buckets readable anonymously.
+- **SUP-004** [A] Cron: `/api/cron/notifications` returns 401 without `Authorization: Bearer $CRON_SECRET`, 200 with it; rerun does not double-send (dispatch markers).
+- **SUP-005** [A] Razorpay key resolution picks tenant-scoped env vars per `RAZORPAY_MODE`.
+- **SUP-006** [M] Production env check: only `NEXT_PUBLIC_*` safe values reach the browser bundle (secret scan).
 
 ---
 
@@ -333,8 +360,8 @@
 
 | Area | Total | Automatable [A] | Manual [M] | Hybrid [A/M] |
 |---|---:|---:|---:|---:|
-| Authentication & Registration | 15 | 13 | 2 | 0 |
-| Tenant Management | 12 | 12 | 0 | 0 |
+| Authentication & Registration | 23 | 20 | 3 | 0 |
+| Tenant Management | 14 | 14 | 0 | 0 |
 | User Management | 15 | 14 | 1 | 0 |
 | Programs | 12 | 11 | 1 | 0 |
 | Events | 8 | 7 | 1 | 0 |
@@ -357,20 +384,20 @@
 | Buy Credits | 8 | 7 | 1 | 0 |
 | Profile | 5 | 5 | 0 | 0 |
 | Non-functional | 13 | 8 | 5 | 0 |
-| Regression (May fixes) | 5 | 5 | 0 | 0 |
-| **Total** | **239** | **210** | **29** | **0** |
+| Regression (May + Dec fixes) | 11 | 11 | 0 | 0 |
+| Supabase / Platform | 6 | 5 | 1 | 0 |
+| **Total** | **261** | **230** | **31** | **0** |
 
-**Automation coverage target:** ~88% of cases automatable (210 of 239). Manual coverage focuses on visual rendering, AI content quality, payment integration, and accessibility — all areas where automated assertions are unreliable or non-meaningful in MVP.
+**Automation coverage target:** ~88% of cases automatable (230 of 261). Manual coverage focuses on visual rendering, AI content quality, payment integration, and accessibility — all areas where automated assertions are unreliable or non-meaningful in MVP.
 
 ---
 
 ## Test environments
 
-- **Unit / rules**: Firebase emulator suite + Vitest/Jest.
-- **Integration / functions**: Firebase emulator + supertest-style HTTP calls.
-- **E2E**: Playwright against `studioverse-test` deploy with seeded fixtures.
-- **Manual**: `studioverse-test` Vercel preview branch + a smoke test phone with fixed OTP.
+- **Unit**: Vitest (`npm test`, `tests/unit`).
+- **RLS / DB**: Supabase test project or local Supabase stack; seed users via the service role, impersonate with `set local role authenticated` + `request.jwt.claims`.
+- **Integration / server functions**: HTTP calls to `POST /api/fn/<name>` and `/api/*` on a running dev server with a real Supabase session.
+- **E2E**: Playwright (`e2e/`, `npm run sanity`) against a dev server + the validation Supabase project with seeded fixtures; login helpers must use email OTP (admin `generateLink`/known test inbox) or password.
+- **Manual**: Vercel preview/prod-candidate + a real mailbox for OTP deliverability.
 
----
-
-*See `USER_JOURNEYS_COACHING_MVP.html` for human-readable role journeys and `QUALITY_PLAN.html` for the QA strategy/process backing these tests.*
+See `docs/06-quality-testing/markdown/QUALITY_PLAN.md`.

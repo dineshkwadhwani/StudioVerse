@@ -1,251 +1,110 @@
-# Quick Reference: StudioVerse Architecture Cheat Sheet
+# Quick Reference: StudioVerse Cheat Sheet
 
 <!-- markdownlint-disable MD013 -->
 
-## User Roles
+Deeper context: [`docs/00-agent-context/CODEBASE_CONTEXT.md`](docs/00-agent-context/CODEBASE_CONTEXT.md). Index: [`docs/README.md`](docs/README.md). Backend is **Supabase**; code is truth.
+
+## Roles
 
 ```text
-superadmin    → Platform administrator
-company       → Organization/Company (e.g., "Training Company")
-professional  → Coach/Service Provider (e.g., "Coach")
-individual    → Learner/End User (e.g., "Coachee")
+superadmin    → Platform administrator (signs in at /admin only)
+company       → Organization (studio label varies, e.g. "Training Company")
+professional  → Coach / service provider
+individual    → Learner / end user (e.g. "Coachee")
 ```
 
-**Stored in:** `sessionStorage.setItem("cs_role", userType)`  
-**Source:** `UserProfileRecord.userType` from Firestore `/users/{userId}`
-
----
-
-## Role → User Relationships
+Source: `users.user_type` (Postgres, keyed by `auth.users.id`). The client mirrors it in `sessionStorage` (`cs_role`). Real enforcement is RLS + the `src/proxy.ts` role matrix + server functions.
 
 ```text
-Company
-  ├── manages Professionals (associatedCompanyId = company.id)
-  │   └── manages Individuals (via Professional or direct)
-  └── manages Individuals (associatedCompanyId = company.id)
-
-Professional
-  └── manages Individuals (associatedProfessionalId = professional.id)
-
-Individual
-  └── no managed users
+Company ── manages Professionals (users.associated_company_id) and Individuals
+Professional ── manages Individuals (users.associated_professional_id)
+Individual ── no managed users
 ```
 
----
+## Where things live
 
-## Manage Pages
+| Need | Location |
+|---|---|
+| Route / layout | `src/app/<studio-id>/…`, superadmin `src/app/admin` |
+| Feature UI | `src/modules/<feature>` (shared shells in `src/modules/app-shell`) |
+| Data access | `src/services/*.service.ts` → `src/lib/db/firestore.ts` shim |
+| Trusted logic | `src/server/functions/*` via `/api/fn/<name>` |
+| Studio config | `src/tenants/<studio>/config.ts`, `src/config/studios/*` |
+| Schema / RLS | `supabase/migrations/*.sql`, column map `src/lib/db/schema.generated.ts` |
+| Seeds | `src/server/functions/admin`, `src/config/seeds.config.ts` |
 
-| Page | Path | Who Can Access | File |
-| ---- | ---- | -------------- | ---- |
-| Manage Users | `/:tenant/manage-users` | Company, Professional | `src/modules/users/pages/ManageUsersPage.tsx` |
-| Manage Wallet | `/:tenant/manage-wallet` | All roles | `src/modules/wallet/pages/ManageWalletPage.tsx` |
-| Manage Cohorts | `/:tenant/manage-cohorts` | Company, Professional | `src/modules/app-shell/ManageCohortsPage.tsx` |
-| Manage Referrals | `/:tenant/manage-referrals` | All roles | `src/modules/app-shell/ManageReferralsPage.tsx` |
+## Manage pages
 
-**Access Control Pattern:**
+| Page | Path | Roles | File |
+|---|---|---|---|
+| Users | `/:studio/manage-users` | company, professional | `src/modules/users/pages/ManageUsersPage.tsx` |
+| Wallet | `/:studio/manage-wallet` | all studio roles | `src/modules/wallet/pages/ManageWalletPage.tsx` |
+| Cohorts | `/:studio/manage-cohorts` | company, professional | `src/modules/cohorts/pages/ManageCohortsPage.tsx` |
+| Referrals | `/:studio/manage-referrals` | all studio roles | `src/modules/referrals/pages/ManageReferralsPage.tsx` |
+| Programs / Events / Assessments | `/:studio/manage-{programs,events,assessments}` | company, professional | `src/modules/{programs,events,assessments}/pages/` |
 
-```typescript
-const role = sessionStorage.getItem("cs_role");
-if (role === "individual") {
-  router.replace(`${basePath}/dashboard`); // redirect
-}
-```
+The full route→role matrix is in `src/proxy.ts`. Page-level role checks only improve UX.
 
----
-
-## Data Models: Creator Info
-
-### Programs, Events, Assessments
+## Records: ownership and tenant scope
 
 ```typescript
 ownershipScope: "platform" | "company" | "professional"
-ownerEntityId: string | null          // Company ID or Professional ID
-createdBy: string                     // User ID
-tenantId: string                      // Primary tenant (locked in edit)
-tenantIds?: string[]                  // Secondary tenants (editable)
-status: "published" | "draft" | ...
-publicationState: "published" | ...   // Must be "published" to show
+ownerEntityId: string | null   // company or professional id
+createdBy: string              // user id
+tenantId: string               // primary tenant (locked on edit)
+tenantIds?: string[]           // secondary tenants
+status / publicationState      // both must be "published" to show publicly
+
+const isInTenantScope = (r, tenantId) => r.tenantId === tenantId || r.tenantIds?.includes(tenantId);
 ```
 
-**Example Query:**
+## Common patterns
+
+- **Tiles:** `landingStyles.tile*` classes; details via `src/modules/activities/components/DetailModal.tsx` (`type: "program" | "event" | "tool"`).
+- **Filters:** derive unique options with `useMemo`, render a `<select>` with an "all" option, filter with `useMemo`.
+- **Scoped queries:** `listManagedUsersForCompany({ tenantId, companyId })`, `listManagedUsersForProfessional({ professionalId })`, `listPrograms(tenantId)`, `listEvents(tenantId)`.
+
+## Client session keys
+
+```text
+cs_uid  cs_profile_id  cs_role  cs_name  cs_email  cs_phone
+```
+
+`cs_uid` is the Supabase auth user id. Set by the auth flows (`LoginRegisterModal`); treat them as UI hints, not authorisation.
+
+## Calling a server function
 
 ```typescript
-// Only show published items in tenant scope
-.filter((item) => isInTenantScope(item, config.id))
-.filter((item) => item.status === "published" && item.publicationState === "published")
+import { functions } from "@/services/firebase"; // handle accepted by the shim
+import { httpsCallable } from "@/lib/db/functions";
+
+const { data } = await httpsCallable<In, Out>(functions, "unlockLead")(input); // POST /api/fn/unlockLead
 ```
 
----
+Errors arrive as `FunctionsError` with codes such as `permission-denied`, `invalid-argument`, `failed-precondition`.
 
-## Tile Component Pattern (Reused)
+## RLS example (replaces Firestore rules)
 
-**Used by:** ProgramsPage, EventsPage, ToolsPage  
-**Styles:** `landingStyles.tile`, `landingStyles.tileBody`, `landingStyles.tileTitle`, `landingStyles.tileButton`
-
-```jsx
-<article className={landingStyles.tile}>
-  <img className={cardImageClass} src={item.thumbnailUrl} alt={item.name} />
-  <div className={landingStyles.tileBody}>
-    <h3 className={landingStyles.tileTitle}>{item.name}</h3>
-    <p className={landingStyles.tileCopy}>{item.shortDescription}</p>
-    <p className={styles.meta}>Details...</p>
-    <button className={landingStyles.tileButton} onClick={() => handleItemClick(item)}>
-      Find out more...
-    </button>
-  </div>
-</article>
+```sql
+create policy cohort_members_delete on public.cohort_members for delete to authenticated
+  using (app.is_superadmin()
+    or (app.is_company() and (company_id = auth.uid() or company_id is null))
+    or (app.is_professional() and professional_id = auth.uid())
+    or added_by_user_id = auth.uid());
 ```
 
-**DetailModal (Shared):** `src/modules/activities/components/DetailModal.tsx`  
-Accepts `type: "program" | "event" | "tool"` to render appropriate details.
+Helpers `app.is_superadmin()`, `app.is_company()`, `app.is_professional()` are defined in the RLS migration.
 
----
+## Gotchas
 
-## Filter Pattern (Reused)
+- Tenants: app code uses `tenantId`/`tenantName`; SQL columns are `id`/`name`; extras live in `tenants.data jsonb`.
+- OTP codes can be 6–8 digits (Supabase setting); don't hard-code 6.
+- A superadmin in a studio login is signed out and pointed to `/admin`.
+- New image host → `next.config.ts` `remotePatterns`.
+- Schema change → new migration + `node scripts/gen-db-schema.mjs`.
 
-```typescript
-// 1. Extract unique values from list
-const options = useMemo(() => {
-  return Array.from(new Set(items.map(item => item.fieldName)))
-    .sort((a, b) => a.localeCompare(b));
-}, [items]);
+## Commands
 
-// 2. Render dropdown
-<select value={selected} onChange={(e) => setSelected(e.target.value)}>
-  <option value="all">All</option>
-  {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-</select>
-
-// 3. Filter items
-const filtered = useMemo(() => {
-  if (selected === "all") return items;
-  return items.filter(item => item.fieldName === selected);
-}, [items, selected]);
+```bash
+npm run dev | npm run build | npx tsc --noEmit | npm test | npm run sanity
 ```
-
-**Used by:**
-
-- ProgramsPage (delivery type filter)
-- EventsPage (city filter)
-- ManageWalletPage (user type filter)
-
----
-
-## Session Storage Keys
-
-```typescript
-cs_uid         → Firebase UID (auth.currentUser.uid)
-cs_profile_id  → Profile document ID
-cs_role        → User type: "company" | "professional" | "individual"
-cs_name        → User's full name
-cs_email       → User's email
-cs_phone       → User's phone (E.164 format)
-```
-
-**Set in:** `AuthWizard.tsx`, `LoginRegisterModal.tsx` after successful login  
-**Retrieved in:** All authenticated pages to determine access and behavior
-
----
-
-## Scoped User Queries
-
-### Query Users by Company
-
-```typescript
-import { listManagedUsersForCompany } from '@/services/manage-users.service';
-
-const users = await listManagedUsersForCompany({
-  tenantId: "coaching-studio",
-  companyId: creatorProfile.id
-});
-// Returns: Professional + Individual users with associatedCompanyId = companyId
-```
-
-### Query Users by Professional
-
-```typescript
-import { listManagedUsersForProfessional } from '@/services/manage-users.service';
-
-const users = await listManagedUsersForProfessional({
-  professionalId: creatorProfile.id
-});
-// Returns: Individual users with associatedProfessionalId = professionalId
-```
-
-### Query Programs/Events by Tenant Scope
-
-```typescript
-import { listPrograms } from '@/services/programs.service';
-
-const programs = await listPrograms(tenantId);
-// Returns: programs where tenantId matches OR tenantIds includes tenantId
-```
-
----
-
-## Backend Scoping: Firestore Rules Example
-
-```javascript
-function isProfessionalUser() {
-  return isSignedIn() && currentUserType() == "professional";
-}
-
-function isCompanyUser() {
-  return isSignedIn() && currentUserType() == "company";
-}
-
-match /coinRequests/{requestId} {
-  allow create: if isProfessionalUser()
-    && request.resource.data.requesterProfessionalId == request.auth.uid
-    && request.resource.data.companyId == currentCompanyId();  // SCOPED
-}
-```
-
----
-
-## Multi-Tenant Records
-
-```typescript
-// Primary tenant (locked in edit)
-tenantId: "coaching-studio"
-
-// Secondary tenants (editable in edit)
-tenantIds: ["training-studio", "recruitment-studio"]
-
-// Scope matching
-function isInTenantScope(record, tenantId): boolean {
-  return record.tenantId === tenantId || record.tenantIds?.includes(tenantId);
-}
-```
-
----
-
-## Key Service Functions
-
-| Function | In File | Purpose |
-| -------- | ------- | ------- |
-| `listManagedUsersForCompany()` | manage-users.service.ts | Get users managed by a company |
-| `listManagedUsersForProfessional()` | manage-users.service.ts | Get individuals managed by a professional |
-| `createScopedManagedUser()` | manage-users.service.ts | Create user with company/professional association |
-| `listPrograms()` | programs.service.ts | List programs, optionally filtered by tenant |
-| `listEvents()` | events.service.ts | List events, optionally filtered by tenant |
-| `getUserProfile()` | profile.service.ts | Get user profile by ID or context |
-| `getWalletForUserContext()` | wallet.service.ts | Get wallet for user by multiple ID types |
-
----
-
-## Next Steps for Implementation
-
-1. **Identify target page** (e.g., "Manage Programs for Company")
-2. **Follow ManageUsersPage pattern:**
-   - Check role from sessionStorage
-   - Load user profile via `getUserProfile()`
-   - Query data using scoped service (e.g., `listManagedUsersForCompany()`)
-   - Render using shared tile/filter patterns
-3. **Use existing DetailModal** for item details
-4. **Apply existing grid/filter styles** from LandingPage.module.css
-5. **Verify access control** in ManageUsersPage.tsx lines 103-118
-
----
-
-**Last Updated:** April 23, 2026

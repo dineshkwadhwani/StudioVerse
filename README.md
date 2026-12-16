@@ -1,92 +1,80 @@
 # StudioVerse
 
-StudioVerse is a multi-tenant platform with three tenant experiences built on one shared codebase:
+StudioVerse is a multi-tenant platform with three studio experiences on one shared codebase:
 
 - Coaching Studio
 - Training Studio
 - Recruitment Studio
 
-The frontend is Next.js App Router (TypeScript) and the backend foundation is Firebase (Auth, Firestore, Storage, Functions).
+Stack: Next.js 16 (App Router, TypeScript), React 19, **Supabase** (Postgres + RLS, Auth, Storage), Resend (mail), Razorpay (payments), Vercel (hosting + cron).
 
-## Current Architecture (Implemented)
+## Documentation
 
-- Tenant routes are mounted under `src/app/<tenant-id>/`.
-- Shared app-shell behavior is reused through `src/modules/app-shell/*` wrappers.
-- Tenant configuration is centralized under `src/tenants/*` with resolver support in `src/lib/tenant/*`.
-- Host/domain-based entrypoint rewrites are handled by `src/proxy.ts`.
-- Firestore access is routed through `src/services/*`.
+Start at [`docs/README.md`](docs/README.md). Quick links:
 
-Examples:
+- [Architecture overview](docs/01-architecture/ARCHITECTURE_OVERVIEW.md)
+- [Codebase context](docs/00-agent-context/CODEBASE_CONTEXT.md)
+- [Quick reference](QUICK_REFERENCE.md) · [Diagrams](ARCHITECTURE_DIAGRAMS.md) · [Architecture research](RESEARCH_CODEBASE_ARCHITECTURE.md)
+- Agent rules: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-- `/coaching-studio/dashboard`
-- `/training-studio/my-activities`
-- `/recruitment-studio/tools`
+Pre-Supabase docs: `docs/_archive/pre-supabase-2026-12/` (historical intent only; code is truth).
 
-## Local Development
+## Architecture in brief
 
-Install dependencies:
+- Routes: `src/app/<studio-id>/…` (e.g. `/coaching-studio/dashboard`) plus the global superadmin portal at `/admin`.
+- Shared app-shell in `src/modules/*`; studio config in `src/tenants/*` and `src/config/*`; tenant resolution in `src/lib/tenant/*` and `src/proxy.ts`.
+- Data access only through `src/services/*`, which use a Firestore-compatible shim (`src/lib/db/firestore.ts`) over Postgres.
+- Trusted logic in `src/server/functions/*`, exposed at `/api/fn/<name>`.
+- Schema, RLS and storage policies in `supabase/migrations/`.
+
+## Local development
 
 ```bash
 npm install
-```
-
-Run development server:
-
-```bash
 npm run dev
 ```
 
-Quality checks:
+Checks:
 
 ```bash
+npx tsc --noEmit
 npm run lint
 npm run build
+npm test
 ```
 
-## Firebase Web Env Variables
+## Environment variables (names only)
 
-Set these in `.env.local` (and corresponding deployment environments):
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Public Supabase client config |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only privileged client |
+| `SUPABASE_CONNECTION_STRING` | Pooler URL for schema scripts (direct DB host is IPv6-only) |
+| `NEXT_PUBLIC_TENANT_ID` / `NEXT_PUBLIC_STUDIO_TYPE` | Tenant override (`coaching` \| `training` \| `recruitment`) |
+| `RESEND_API_KEY` | Email (also set in Vercel) |
+| `RAZORPAY_MODE`, `RAZORPAY_<STUDIO>_<LIVE\|TEST>_{API_KEY,KEY_SECRET}` | Per-studio payments |
+| `GROQ_API_KEY` | AI features |
+| `CRON_SECRET` | Protects `/api/cron/notifications` |
 
-- `NEXT_PUBLIC_FIREBASE_API_KEY`
-- `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`
-- `NEXT_PUBLIC_FIREBASE_PROJECT_ID`
-- `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET`
-- `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`
-- `NEXT_PUBLIC_FIREBASE_APP_ID`
+Never commit or print secret values.
 
-Tenant resolution env options:
+## Auth notes
 
-- `NEXT_PUBLIC_TENANT_ID` (direct tenant id override)
-- `NEXT_PUBLIC_STUDIO_TYPE` (`coaching` | `training` | `recruitment`)
+- Supabase email OTP and password sign-in. Supabase sends 8-digit codes unless *Email OTP Length* is set to 6; the UI accepts 6–8 digits.
+- Superadmins sign in at `/admin` (not through a studio login).
+- Auth emails use Resend SMTP on `thestudioverse.in`.
+- A superadmin can be created with `scripts/bootstrap-superadmin.mjs`.
 
-## Phone Auth Notes
+## Database
 
-- Phone auth uses Firebase `RecaptchaVerifier`.
-- Localhost is suitable for configured Firebase test numbers.
-- Real (non-test) number OTP should be validated on deployed HTTPS domains.
-- Authorized domains in Firebase Auth must match the exact host.
+Apply SQL files in `supabase/migrations/` to the project database, then refresh the typed column map:
 
-## Firebase Notes (StudioVerse)
+```bash
+node scripts/gen-db-schema.mjs
+```
 
-### Web env variables
+The Supabase CLI is not configured in this repo (no `supabase/config.toml`).
 
-Set these in local `.env.local` and Vercel project settings:
+## Legacy
 
-- `NEXT_PUBLIC_FIREBASE_API_KEY`
-- `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`
-- `NEXT_PUBLIC_FIREBASE_PROJECT_ID`
-- `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET`
-- `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`
-- `NEXT_PUBLIC_FIREBASE_APP_ID`
-
-### Phone auth behavior
-
-- Phone auth uses standard Firebase `RecaptchaVerifier` flow.
-- Localhost is suitable for configured Firebase test numbers.
-- Real (non-test) numbers should be tested on deployed HTTPS domains (for example Vercel).
-- Add the exact deployed hostname to Firebase Auth Authorized domains.
-
-### Superadmin bootstrap
-
-- First superadmin record is auto-seeded on initial login through admin flow.
-- Seed logic is implemented in `src/modules/admin/SuperAdminPortal.tsx` using `MASTER_SUPERADMIN_PHONE_E164` from `src/modules/admin/masterData.ts`.
+`functions/`, `firestore.rules`, `storage.rules`, `firebase.json`, `scripts/reset-firestore-test.mjs` and `tests/rules/*` are remnants of the Firebase backend and are not used at runtime. `scripts/migrate-firestore.mts` is the one-off ETL that moved data to Supabase.

@@ -6,18 +6,23 @@ import { ensureWalletExists, issueRegistrationBonusForUser } from '@/services/wa
 import { processReferralJoinForNewUser } from '@/services/referral.service';
 import {
   bootstrapSession,
+  currentUserHasPassword,
   isValidEmail,
   normalizeEmail,
   registerProfile,
   sendEmailOtp,
+  setUserPassword,
+  signInWithPassword,
   storeSessionProfile,
+  validateNewPassword,
   verifyEmailOtp,
 } from '@/services/auth.service';
+import { signOut } from '@/lib/auth/client';
 import { useTenant } from '@/lib/tenant/context';
 import type { WalletUserType } from '@/types/wallet';
 import type { RegisterableRole, SessionProfile } from '@/lib/auth/types';
 
-type Phase = 'login-email' | 'login-otp' | 'register-role' | 'register-details' | 'success';
+type Phase = 'login-password' | 'login-email' | 'set-password' | 'login-otp' | 'register-role' | 'register-details' | 'success';
 type UserRole = RegisterableRole;
 
 interface LoginRegisterModalProps {
@@ -35,9 +40,13 @@ export default function LoginRegisterModal({
   const professionalLabel = tenantConfig.roles.professional;
   const individualLabel = tenantConfig.roles.individual;
 
-  const [phase, setPhase] = useState<Phase>('login-email');
+  const [phase, setPhase] = useState<Phase>('login-password');
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
+  const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [resetMode, setResetMode] = useState(false);
   const [role, setRole] = useState<UserRole | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -45,6 +54,7 @@ export default function LoginRegisterModal({
   const [position, setPosition] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [adminPortalUrl, setAdminPortalUrl] = useState('');
   const [info, setInfo] = useState('');
   const [userNotFound, setUserNotFound] = useState(false);
 
@@ -58,6 +68,7 @@ export default function LoginRegisterModal({
 
   async function handleSendOtp() {
     setError('');
+    setAdminPortalUrl('');
     setInfo('');
     setUserNotFound(false);
 
@@ -71,7 +82,7 @@ export default function LoginRegisterModal({
       await sendEmailOtp(email);
       setOtp('');
       setPhase('login-otp');
-      setInfo('We emailed you a 6-digit code. Enter it below.');
+      setInfo('We emailed you a login code. Enter it below.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -79,56 +90,127 @@ export default function LoginRegisterModal({
     }
   }
 
-  async function handleVerifyOtp() {
+  function resetMessages() {
     setError('');
+    setAdminPortalUrl('');
     setInfo('');
     setUserNotFound(false);
-    if (otp.trim().length !== 6) {
-      setError('Please enter the 6-digit code.');
+  }
+
+  // Runs once a session exists: resolves the profile and routes to the dashboard, registration, or the admin hint.
+  async function completeSignIn() {
+    const result = await bootstrapSession(tenantId);
+
+    if (result.status === 'no-profile') {
+      setUserNotFound(true);
+      setInfo('No account found for this email. Register now to continue.');
+      return;
+    }
+
+    if (result.status === 'wrong-studio') {
+      setError('This email is already registered with a different studio.');
+      return;
+    }
+
+    const { profile, claimed } = result;
+
+    if (profile.role === 'superadmin') {
+      await signOut();
+      setAdminPortalUrl(`${window.location.origin}/admin`);
+      return;
+    }
+
+    // Fresh invitation claim gets the registration bonus; returning users only need a wallet to exist.
+    try {
+      if (claimed) {
+        await issueRegistrationBonusForUser({ userId: profile.id, tenantId });
+      } else {
+        await ensureWalletExists({
+          userId: profile.id,
+          lookupUserIds: [profile.id],
+          tenantId,
+          userType: profile.role as WalletUserType,
+          userName: profile.name,
+        });
+      }
+    } catch (walletErr) {
+      console.warn('[TenantAuthModal] wallet provisioning failed', (walletErr as Error).message);
+    }
+
+    finishLogin(profile);
+  }
+
+  async function handleVerifyOtp() {
+    resetMessages();
+    if (otp.trim().length < 6) {
+      setError('Please enter the full code from your email.');
       return;
     }
 
     setBusy(true);
     try {
       await verifyEmailOtp(email, otp);
-      const result = await bootstrapSession(tenantId);
-
-      if (result.status === 'no-profile') {
-        setUserNotFound(true);
-        setInfo('No account found for this email. Register now to continue.');
+      if (resetMode || !(await currentUserHasPassword())) {
+        setNewPassword('');
+        setConfirmPassword('');
+        setPhase('set-password');
         return;
       }
-
-      if (result.status === 'wrong-studio') {
-        setError('This email is already registered with a different studio.');
-        return;
-      }
-
-      const { profile, claimed } = result;
-
-      // Fresh invitation claim gets the registration bonus; returning users only need a wallet to exist.
-      try {
-        if (claimed) {
-          await issueRegistrationBonusForUser({ userId: profile.id, tenantId });
-        } else {
-          await ensureWalletExists({
-            userId: profile.id,
-            lookupUserIds: [profile.id],
-            tenantId,
-            userType: profile.role as WalletUserType,
-            userName: profile.name,
-          });
-        }
-      } catch (walletErr) {
-        console.warn('[TenantAuthModal] wallet provisioning failed', (walletErr as Error).message);
-      }
-
-      finishLogin(profile);
+      await completeSignIn();
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleSetPassword() {
+    resetMessages();
+    const problem = validateNewPassword(newPassword, confirmPassword);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await setUserPassword(newPassword);
+      setResetMode(false);
+      await completeSignIn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasswordLogin() {
+    resetMessages();
+    if (!isValidEmail(email)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await signInWithPassword(email, password);
+      await completeSignIn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startCodeFlow(reset: boolean) {
+    resetMessages();
+    setResetMode(reset);
+    setPassword('');
+    setPhase('login-email');
   }
 
   async function handleRegister() {
@@ -187,7 +269,9 @@ export default function LoginRegisterModal({
   }
 
   function goBackToLogin() {
-    setPhase('login-email');
+    setPhase('login-password');
+    setResetMode(false);
+    setPassword('');
     setOtp('');
     setRole(null);
     setName('');
@@ -213,11 +297,119 @@ export default function LoginRegisterModal({
           ✕
         </button>
 
+        {/* === PASSWORD LOGIN PHASE === */}
+        {phase === 'login-password' && (
+          <div className={styles.content}>
+            <h2 className={styles.title}>Sign In</h2>
+            <p className={styles.subtitle}>Sign in with your email and password.</p>
+
+            <label className={styles.label}>Email Address</label>
+            <input
+              type="email"
+              className={styles.input}
+              placeholder="name@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={busy}
+              autoComplete="email"
+            />
+
+            <label className={styles.label}>Password</label>
+            <input
+              type="password"
+              className={styles.input}
+              placeholder="Your password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void handlePasswordLogin(); }}
+              disabled={busy}
+              autoComplete="current-password"
+            />
+
+            {error && <div className={styles.error}>{error}</div>}
+            {adminPortalUrl && (
+              <div className={styles.error}>
+                Superadmin accounts sign in through the admin portal at{' '}
+                <a href={adminPortalUrl}>{adminPortalUrl}</a>
+              </div>
+            )}
+            {info && <div className={styles.info}>{info}</div>}
+            {userNotFound && (
+              <div className={styles.warning}>
+                User does not exist.{' '}
+                <button className={styles.linkBtn} onClick={handleOfferRegister}>
+                  Register now
+                </button>
+              </div>
+            )}
+
+            <button
+              className={styles.primaryBtn}
+              onClick={handlePasswordLogin}
+              disabled={busy || !email.trim() || !password}
+            >
+              {busy ? 'Signing in...' : 'Sign In'}
+            </button>
+
+            <button className={styles.linkBtn} onClick={() => startCodeFlow(true)}>
+              Forgot password?
+            </button>
+            <button className={styles.linkBtn} onClick={() => startCodeFlow(false)}>
+              First time here, or no password yet? Use an email code
+            </button>
+          </div>
+        )}
+
+        {/* === SET PASSWORD PHASE === */}
+        {phase === 'set-password' && (
+          <div className={styles.content}>
+            <h2 className={styles.title}>{resetMode ? 'Reset Password' : 'Create Your Password'}</h2>
+            <p className={styles.subtitle}>
+              Choose a password of at least 8 characters. You can use it to sign in next time.
+            </p>
+
+            <label className={styles.label}>New Password</label>
+            <input
+              type="password"
+              className={styles.input}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              disabled={busy}
+              autoComplete="new-password"
+            />
+
+            <label className={styles.label}>Confirm Password</label>
+            <input
+              type="password"
+              className={styles.input}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void handleSetPassword(); }}
+              disabled={busy}
+              autoComplete="new-password"
+            />
+
+            {error && <div className={styles.error}>{error}</div>}
+
+            <button
+              className={styles.primaryBtn}
+              onClick={handleSetPassword}
+              disabled={busy || !newPassword || !confirmPassword}
+            >
+              {busy ? 'Saving...' : 'Save Password'}
+            </button>
+          </div>
+        )}
+
         {/* === LOGIN EMAIL PHASE === */}
         {phase === 'login-email' && (
           <div className={styles.content}>
-            <h2 className={styles.title}>Sign In</h2>
-            <p className={styles.subtitle}>Enter your email and we will send you a one-time code.</p>
+            <h2 className={styles.title}>{resetMode ? 'Forgot Password' : 'Sign In With a Code'}</h2>
+            <p className={styles.subtitle}>
+              {resetMode
+                ? 'Enter your email and we will send you a code to reset your password.'
+                : 'Enter your email and we will send you a one-time code.'}
+            </p>
 
             <label className={styles.label}>Email Address</label>
             <input
@@ -241,6 +433,10 @@ export default function LoginRegisterModal({
             >
               {busy ? 'Sending...' : 'Send Code'}
             </button>
+
+            <button className={styles.secondaryBtn} onClick={goBackToLogin}>
+              Back to Sign In
+            </button>
           </div>
         )}
 
@@ -254,16 +450,22 @@ export default function LoginRegisterModal({
             <input
               type="text"
               className={styles.input}
-              placeholder="000000"
+              placeholder="Enter code"
               value={otp}
-              onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 8))}
               inputMode="numeric"
               autoComplete="one-time-code"
               disabled={busy}
-              maxLength={6}
+              maxLength={8}
             />
 
             {error && <div className={styles.error}>{error}</div>}
+            {adminPortalUrl && (
+              <div className={styles.error}>
+                Superadmin accounts sign in through the admin portal at{' '}
+                <a href={adminPortalUrl}>{adminPortalUrl}</a>
+              </div>
+            )}
             {info && <div className={styles.info}>{info}</div>}
             {userNotFound && (
               <div className={styles.warning}>
@@ -277,7 +479,7 @@ export default function LoginRegisterModal({
             <button
               className={styles.primaryBtn}
               onClick={handleVerifyOtp}
-              disabled={busy || otp.length !== 6}
+              disabled={busy || otp.length < 6}
             >
               {busy ? 'Verifying...' : 'Verify'}
             </button>

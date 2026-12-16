@@ -1,6 +1,6 @@
 # StudioVerse — SuperAdmin And Landing Test Journeys
 
-Status: Working manual regression guide derived from current code paths.  
+Status: Working manual regression guide derived from current code paths. Refreshed December 2026 for Supabase (email OTP + password auth, Postgres rows instead of Firestore documents).  
 Priority order: SuperAdmin first, then Landing Page, then registration/profile and creator journeys.
 
 Role-based split and workbook-ready sheets:
@@ -11,6 +11,7 @@ Role-based split and workbook-ready sheets:
 
 - `docs/01-architecture/ARCHITECTURE_OVERVIEW.md`
 - `docs/00-agent-context/COPILOT_CONTEXT.md`
+- `docs/06-quality-testing/markdown/QUALITY_PLAN.md`
 - `docs/05-deployment/ROLE_RESPONSIBILITY_MATRIX.md`
 - `docs/04-technical-stories/markdown/TEST_CASES.md`
 
@@ -24,6 +25,11 @@ Role-based split and workbook-ready sheets:
 - `src/modules/landing/pages/LandingPage.tsx`
 - `src/services/profile.service.ts`
 - `src/services/wallet.service.ts`
+- `src/services/auth.service.ts`
+- `src/modules/auth/components/LoginRegisterModal.tsx`
+- `src/app/api/auth/{session,register}/route.ts`
+- `src/proxy.ts`
+- `src/server/functions/**` (`/api/fn/[name]`)
 - `src/app/api/users/create-scoped/route.ts`
 
 ## Test Planning Notes
@@ -34,6 +40,10 @@ Role-based split and workbook-ready sheets:
 - Company and Professional scoped user creation is different: it creates the user, wallet, and initial wallet transaction immediately.
 - SuperAdmin users do not receive a wallet.
 - Non-SuperAdmin publish and promote actions use listing or promotion packages and approval queues rather than going live immediately.
+- **Login**: every role signs in with **email + password** (default) or **email OTP**. OTP length depends on the Supabase setting (6 or 8; the UI accepts 6–8 digits). SuperAdmins use `/admin`, not the studio modal.
+- Identity is email: one account per email; phone is only a profile field.
+- Data inspection steps now refer to Postgres rows (`users`, `wallets`, `wallet_transactions`, `tenants`…) in the Supabase Table Editor, not Firestore documents.
+- Known gaps that may surface as failures: see `RULES_AUDIT_2026-12.md` (wallet client writes, tenant isolation).
 
 ## 1. SuperAdmin Journeys
 
@@ -52,11 +62,12 @@ Steps:
 
 Validate:
 
-- `landingConfig.sections`, `carouselItemLimits`, `displayLabels`, and `sectionIntros` persist.
-- `walletConfig.superAdminOpeningCoins`, `registrationFreeCoins`, `referralFreeCoins`, and `cashout` settings persist.
-- `mailConfig.enabled`, `fromEmail`, and `fromName` persist.
-- `botConfig.visible`, bot mode toggles, `personaName`, and `messageCap` persist.
-- `leadConfig`, `searchConfig`, and `referralConfig` persist.
+- `landing_config` sections, carousel item limits, display labels and section intros persist.
+- `wallet_config.superAdminOpeningCoins`, `registrationFreeCoins`, `referralFreeCoins`, and `cashout` settings persist.
+- `mail_config` `enabled`, `fromEmail`, and `fromName` persist.
+- `bot_config` `visible`, bot mode toggles, `personaName`, and `messageCap` persist.
+- `lead_config`, `search_config`, and `referral_config` persist.
+- Re-opening the tenant after save does not error (tenant `id`/`name` vs `tenantId`/`tenantName` aliasing).
 - Tenant cannot be set to `active` until checklist requirements are satisfied.
 
 ### SA-02 Validate Activation Checklist Gate
@@ -93,7 +104,7 @@ Steps:
 
 Validate:
 
-- Wallet id follows `treasury::<tenantId>`.
+- Wallet id follows `treasury::<tenantId>` (row has null `user_id`; the app shows a placeholder owner).
 - Treasury wallet user name is `Tenant Treasury`.
 - Opening balance equals `walletConfig.superAdminOpeningCoins`.
 - A wallet transaction exists with reason `Tenant treasury opening balance`.
@@ -146,7 +157,7 @@ Goal: Confirm wallet side effects are correct for each creation path.
 Steps:
 
 1. Compare a SuperAdmin-created invited user against a Company-created or Professional-created managed user.
-2. Inspect wallet and wallet transaction documents for each case.
+2. Inspect wallet and wallet transaction rows for each case.
 
 Validate:
 
@@ -265,6 +276,24 @@ Validate:
 - Cashout approval stamps approver, payout placeholder data, and approval timestamp.
 - Bot Hero approval enforces one active hero window per tenant.
 
+### SA-13 Competency Framework On Tenant Create/Edit
+
+Actor: SuperAdmin
+
+Goal: Confirm the 5 competency templates are offered and seeded per tenant.
+
+Steps:
+
+1. Open the tenant form for a **new** tenant (blank id) and open the competency framework dropdown.
+2. Select a template, enter the tenant id and save.
+3. Re-open the tenant; open Seed Data and re-run competency seeding.
+
+Validate:
+
+- Dropdown shows 5 templates even before an id is typed.
+- After save, frameworks exist as `<tenantId>__<template>` and the chosen one is stored in `competency_framework`.
+- Re-seed is a no-op ("already seeded").
+
 ### SA-12 Company Coin Request Approval
 
 Actor: SuperAdmin and Company
@@ -299,7 +328,7 @@ Steps:
 
 Validate:
 
-- Landing fetches tenant `landingConfig` from Firestore.
+- Landing reads tenant `landing_config` from the `tenants` table (anon read allowed).
 - DB-configured labels and intros override static defaults.
 - Signed-out CTA is `Sign In / Register`.
 
@@ -392,7 +421,96 @@ Validate:
 - User menu replaces the guest CTA.
 - Role-specific navigation and search/referral items follow tenant config.
 
-## 3. Registration Journeys
+## 3. Authentication & Registration Journeys
+
+### AUTH-04 Email OTP Login (Existing User)
+
+Actor: Any studio user
+
+Goal: Confirm passwordless sign-in.
+
+Steps:
+
+1. Open `/<tenant>/auth`, choose the code option (`login-email`), enter a registered email.
+2. Receive the code email (sender on `thestudioverse.in`), enter 6–8 digits, verify.
+3. Repeat with a wrong code and with an expired code.
+
+Validate:
+
+- Correct code lands on the dashboard for the user's role.
+- Wrong/expired code shows a friendly message; no raw error text.
+- Fewer than 6 digits cannot be submitted.
+- Repeated requests eventually show "Too many attempts" without breaking the modal.
+
+### AUTH-05 Password Login
+
+Actor: Any studio user with a password
+
+Goal: Confirm the default password sign-in.
+
+Steps:
+
+1. Open `/<tenant>/auth` (default `login-password` phase), enter email + password.
+2. Try a wrong password.
+
+Validate:
+
+- Correct credentials sign in; dashboard matches role.
+- Wrong password shows a friendly message and does not reveal whether the email exists.
+
+### AUTH-06 First Login Sets A Password / Forgot Password
+
+Actor: User without a password (migrated, invited or self-registered via OTP)
+
+Goal: Confirm the set-password gate and reset flow.
+
+Steps:
+
+1. Sign in by OTP as a user with no password → set-password step appears.
+2. Try a 7-character password, then mismatched confirmation, then a valid 8+ character password.
+3. Sign out; use "forgot password" (code flow in `resetMode`), set a new password, sign in with it.
+
+Validate:
+
+- Minimum length 8 and confirmation match enforced.
+- `password_set` recorded in `user_metadata`; later logins skip the gate.
+- Old password stops working after reset.
+
+### AUTH-07 SuperAdmin Portal Login
+
+Actor: SuperAdmin
+
+Goal: Confirm `/admin` login and studio-modal redirect behaviour.
+
+Steps:
+
+1. Open `/admin`; sign in with password; sign out; sign in with "OTP Login".
+2. Attempt to sign in as the superadmin through a studio modal.
+3. Attempt `/admin` with a non-superadmin email.
+4. Try `/coaching-studio/admin` (should 404; the portal is global `/admin`).
+
+Validate:
+
+- Superadmin reaches the portal; studio modal signs them out and shows the `/admin` link.
+- Non-superadmin gets "no profile"/denied at `/admin`.
+- No superadmin self-registration path exists.
+
+### AUTH-08 Invitation Claim And Wrong-Studio Guard
+
+Actor: Invited user; user of another studio
+
+Goal: Confirm `claim_invitation` and studio isolation.
+
+Steps:
+
+1. SuperAdmin/Company invites an email (status `pending`).
+2. Invitee signs in with that email by OTP at the invited studio.
+3. Sign in at a *different* studio with the same email.
+
+Validate:
+
+- Profile created from the invitation, invitation marked `claimed`, pre-created assignments re-pointed to the new user id.
+- Second claim does not duplicate; other studio returns the wrong-studio guidance.
 
 ### AUTH-01 Register As Company
 
@@ -405,7 +523,7 @@ Steps:
 1. Start registration from the landing page.
 2. Choose Company.
 3. Enter valid company details including email.
-4. Complete OTP and registration.
+4. Enter the email, complete the email OTP (or set a password), then complete registration.
 
 Validate:
 
@@ -424,7 +542,7 @@ Steps:
 
 1. Start registration from the landing page.
 2. Choose Professional.
-3. Complete OTP and registration.
+3. Enter the email, complete the email OTP (or set a password), then complete registration.
 
 Validate:
 
@@ -442,7 +560,7 @@ Steps:
 
 1. Start registration from the landing page.
 2. Choose Individual.
-3. Complete OTP and registration.
+3. Enter the email, complete the email OTP (or set a password), then complete registration.
 
 Validate:
 
@@ -602,7 +720,7 @@ Run this order first when doing broad manual QA:
 2. `SA-07`
 3. `SA-08` to `SA-11`
 4. `LAND-01` to `LAND-06`
-5. `AUTH-01` to `AUTH-03`
+5. `AUTH-04` to `AUTH-08`, then `AUTH-01` to `AUTH-03`
 6. `PRO-01` to `PRO-03`
 7. `CRE-01` to `CRE-05`
 
@@ -610,7 +728,8 @@ Run this order first when doing broad manual QA:
 
 If only a short smoke pass is possible, run these journeys:
 
-1. `SA-01 Create Tenant And Validate Settings`
+1. `AUTH-05 Password Login` and `AUTH-04 Email OTP Login`
+1a. `SA-01 Create Tenant And Validate Settings`
 2. `SA-03 Ensure Treasury Wallet Exists`
 3. `SA-07 Seed Earning Packages`
 4. `SA-11 Approve Wallet, Bot, Cashout, Listing, And Promotion Requests`

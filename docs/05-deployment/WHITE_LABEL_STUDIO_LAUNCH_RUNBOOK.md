@@ -24,6 +24,7 @@ No feature code duplication is required.
   - `icon.png` (tenant route-root favicon for Next.js App Router)
 - You have approved role labels and terminology for the studio.
 - You have DNS/domain ownership if launching with a custom domain.
+- You have a superadmin account for `/admin` and access to the Vercel and Supabase dashboards.
 - You have tenant-specific Razorpay credentials for both payment flows (buy coins and cashout payout).
 
 ## Razorpay Env Convention (Single Deployment)
@@ -115,11 +116,22 @@ Mode selection:
 2. Ensure host resolution maps to the new tenant via existing tenant resolver logic.
 3. Validate direct domain access rewrites to `/<new-tenant-id>` paths.
 
-### 7) Data and admin readiness
+### 7) Data and admin readiness (Supabase)
 
-1. Create or verify Super Admin tenant records in Firestore if required by admin screens.
-2. Verify wallets/treasury initialization behavior for the new tenant.
-3. Verify notification toggles and template lookup resolve for the new tenant.
+1. Sign in at `/admin` as superadmin (email + password, or OTP).
+2. Create the tenant (`tenants` row) with the **same `id` as the code registry** (`src/tenants/<new-tenant-id>`): name, domain, root context, status `inactive`. The superadmin portal shows `tenantId`/`tenantName`; the DB columns are `id`/`name`.
+3. Pick a **competency framework template** (5 available, `src/config/competency-templates.ts`); on save the frameworks are seeded and keyed `<tenantId>__<template>`. Re-seed via Seed Data if needed.
+4. Run **Seed Data** for the tenant: earning, credit, promotion, listing, bot-hero and lead packages; languages; taxonomy (`seedTaxonomyFromXlsx`). All seeds are re-runnable (no-op when already seeded).
+5. Ensure the **treasury wallet** `treasury::<tenantId>` exists (`/api/admin/tenants/ensure-treasury` / `backfillTenantTreasuryWallets`); opening balance = `wallet_config.superAdminOpeningCoins` (default 100000 when unset).
+6. Configure landing, wallet, mail, bot, lead, search, referral and development settings; verify notification toggles and template lookup (`src/tenants/<id>/notification-templates.json`).
+7. Complete the **activation checklist** (mail, wallet, bot, at least one published resource); only then set status `active`.
+
+### 7A) Auth, mail and payments for the new studio
+
+1. **Supabase Auth → URL configuration:** add the studio domain to the redirect/allow list.
+2. **Mail identity:** auth OTP mail is sent from the shared `thestudioverse.in` sender (Supabase SMTP via Resend). For tenant-branded app mail set `mail_config.fromEmail/fromName` only to addresses on a domain **verified in Resend**; otherwise sends fail.
+3. **Razorpay:** add the four env vars per the convention above on Vercel, then redeploy (see `SUPABASE_PROD_ROLLOUT_RUNBOOK.md` §5).
+4. **Users:** the first Company/Professional can self-register (email OTP) or be invited; invited users claim by email at first sign-in (`claim_invitation`). Superadmins sign in at `/admin` only.
 
 ### 8) Validation gates before release
 
@@ -134,7 +146,8 @@ Then manually validate:
 
 1. Landing page renders with new brand.
 2. Auth page works.
-3. Dashboard, programs, tools, events, wallet, and profile pages load.
+3. Email OTP and password login both work for a new test user; superadmin `/admin` login works.
+3a. Dashboard, programs, tools, events, wallet, and profile pages load.
 4. Buy coins/request coins flow uses new tenant branding.
 5. Notification emails use new tenant template content.
 6. Bot widget uses new tenant bot persona assets.
@@ -162,6 +175,10 @@ Then manually validate:
 - Asset path mismatches between config and `public/tenants/<new-tenant-id>/`.
 - Copying routes but leaving old tenant config imports.
 - Domain DNS configured but host not mapped to tenant.
+- Tenant row id differs from the code registry id (tenant resolves in code but admin settings are not found).
+- Mail `fromEmail` on a domain not verified in Resend (OTP works; app mail fails).
+- Razorpay env vars set for the wrong tenant prefix or `RAZORPAY_MODE` unset.
+- Forgetting to add the new domain to Supabase Auth redirect URLs.
 
 ## Rollback Plan
 
@@ -172,6 +189,7 @@ If launch fails:
 3. Remove `src/tenants/<new-tenant-id>/` config/templates.
 4. Remove `public/tenants/<new-tenant-id>/` assets.
 5. Re-run `npm run build` to confirm repository stability.
+6. In `/admin`, set the tenant `inactive` (do not delete rows that hold wallets/ledger entries). Remove DNS/Vercel domain mapping.
 
 ## Definition of Done
 
@@ -182,3 +200,4 @@ A new studio is launch-ready when:
 - branding/text/notifications are tenant-correct
 - domain routing works
 - role-based access and wallet flows behave as expected
+- treasury wallet exists with the configured opening balance and the activation checklist is complete

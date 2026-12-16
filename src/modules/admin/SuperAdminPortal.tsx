@@ -4,7 +4,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { auth, onAuthStateChanged, signOut, type AuthUser } from "@/lib/auth/client";
-import { bootstrapSession, isValidEmail, sendEmailOtp, verifyEmailOtp } from "@/services/auth.service";
+import {
+  bootstrapSession,
+  currentUserHasPassword,
+  isValidEmail,
+  sendEmailOtp,
+  setUserPassword,
+  signInWithPassword,
+  validateNewPassword,
+  verifyEmailOtp,
+} from "@/services/auth.service";
 import {
   Timestamp,
   addDoc,
@@ -55,6 +64,8 @@ import ApproveRequestsPage from "./ApproveRequestsPage";
 import LogsPage from "./LogsPage";
 import ManageNotificationsSection from "./ManageNotificationsSection";
 import AssignActivitiesPage from "@/modules/activities/pages/AssignActivitiesPage";
+import { COMPETENCY_TEMPLATES } from "@/config/competency-templates";
+import { seedCompetencies } from "@/services/competencies.service";
 import { listCompetencyFrameworksForTenant } from "@/services/tenant-competency.service";
 import type { CompetencyRecord } from "@/types/competency";
 import { createSuperadminUser } from "@/services/admin-users.service";
@@ -565,6 +576,11 @@ async function ensureSuperadminProfile(authUser: AuthUser): Promise<AppUser> {
 export default function SuperAdminPortal() {
   const [loginEmail, setLoginEmail] = useState("");
   const [otp, setOtp] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [resetPassword, setResetPassword] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<AppUser | null>(null);
@@ -600,6 +616,7 @@ export default function SuperAdminPortal() {
   const [userForm, setUserForm] = useState<UserFormState>(EMPTY_USER_FORM);
   const [tenantForm, setTenantForm] = useState<TenantFormState>(EMPTY_TENANT_FORM);
   const [tenantCompetencyFrameworks, setTenantCompetencyFrameworks] = useState<CompetencyRecord[]>([]);
+  const [frameworksSeeded, setFrameworksSeeded] = useState(false);
   const [tenantManageView, setTenantManageView] = useState<TenantManageView>("tenants");
   const [selectedChecklistTenantId, setSelectedChecklistTenantId] = useState<string>("");
   const [checklistForm, setChecklistForm] = useState<TenantFormState["activationChecklist"]>(toActivationChecklist());
@@ -612,17 +629,35 @@ export default function SuperAdminPortal() {
   useEffect(() => {
     async function loadTenantCompetencyFrameworks(): Promise<void> {
       const tenantId = tenantForm.tenantId.trim().toLowerCase();
-      if (!tenantModalOpen || !tenantId) {
+      if (!tenantModalOpen) {
         setTenantCompetencyFrameworks([]);
+        setFrameworksSeeded(false);
+        return;
+      }
+
+      // Standard frameworks are offered until the tenant has its own; ids are re-keyed to the tenant on save.
+      const templateOptions = COMPETENCY_TEMPLATES.map((template) => ({
+        id: `${tenantId}__${template.id}`,
+        tenantId,
+        name: template.name,
+        sortOrder: template.sortOrder,
+        levels: [],
+      })) as unknown as CompetencyRecord[];
+
+      if (!tenantId) {
+        setFrameworksSeeded(false);
+        setTenantCompetencyFrameworks(templateOptions);
         return;
       }
 
       try {
         const frameworks = await listCompetencyFrameworksForTenant(tenantId);
-        setTenantCompetencyFrameworks(frameworks);
+        setFrameworksSeeded(frameworks.length > 0);
+        setTenantCompetencyFrameworks(frameworks.length > 0 ? frameworks : templateOptions);
       } catch (loadError) {
         console.error("Failed to load competency frameworks:", loadError);
-        setTenantCompetencyFrameworks([]);
+        setTenantCompetencyFrameworks(templateOptions);
+        setFrameworksSeeded(false);
       }
     }
 
@@ -897,10 +932,49 @@ export default function SuperAdminPortal() {
 
       await sendEmailOtp(loginEmail);
       setOtpSent(true);
-      setInfo("We emailed you a 6-digit code. Enter it to continue.");
+      setInfo("We emailed you a login code. Enter it to continue.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to send code.";
       setAuthError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function passwordLogin() {
+    setBusy(true);
+    setAuthError("");
+    setInfo("");
+
+    try {
+      if (!isValidEmail(loginEmail)) throw new Error("Please enter a valid email address.");
+      if (!loginPassword) throw new Error("Please enter your password.");
+      await signInWithPassword(loginEmail, loginPassword);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Sign in failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePassword() {
+    const problem = validateNewPassword(newPassword, confirmPassword);
+    if (problem) {
+      setAuthError(problem);
+      return;
+    }
+
+    setBusy(true);
+    setAuthError("");
+    try {
+      await setUserPassword(newPassword);
+      setNeedsPassword(false);
+      setResetPassword(false);
+      setNewPassword("");
+      setConfirmPassword("");
+      setInfo("Password saved.");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not save password.");
     } finally {
       setBusy(false);
     }
@@ -918,6 +992,7 @@ export default function SuperAdminPortal() {
 
     try {
       await verifyEmailOtp(loginEmail, otp);
+      if (resetPassword || !(await currentUserHasPassword())) setNeedsPassword(true);
       setInfo("Code verified successfully.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Invalid code.";
@@ -1582,15 +1657,23 @@ export default function SuperAdminPortal() {
         throw new Error("Tenant checklist must be fully completed before setting tenant status to active.");
       }
 
+      let competencyId = tenantForm.competencyFramework.competencyId;
+      if (competencyId && !frameworksSeeded) {
+        await seedCompetencies(tenantId);
+        setFrameworksSeeded(true);
+        // The template was chosen before the final tenant id was known.
+        competencyId = `${tenantId}__${competencyId.split("__").pop()}`;
+      }
+
       const payload = {
         tenantId,
         tenantName: tenantForm.tenantName.trim(),
         domainName: tenantForm.domainName.trim(),
         rootContext: tenantForm.rootContext.trim(),
         status: tenantForm.status,
-        competencyFramework: tenantForm.competencyFramework.competencyId
+        competencyFramework: competencyId
           ? {
-              competencyId: tenantForm.competencyFramework.competencyId,
+              competencyId,
               competencyName: tenantForm.competencyFramework.competencyName,
             }
           : null,
@@ -1783,12 +1866,56 @@ export default function SuperAdminPortal() {
     setInfo("Signed out.");
   }
 
+  if (authUser && needsPassword) {
+    return (
+      <main className={styles.page}>
+        <section className={styles.authCard}>
+          <h1 className={styles.title}>{resetPassword ? "Reset Password" : "Create Your Password"}</h1>
+          <p className={styles.subtitle}>Choose a password of at least 8 characters for signing in next time.</p>
+
+          <label className={styles.label} htmlFor="new-password">
+            New Password
+          </label>
+          <input
+            id="new-password"
+            type="password"
+            className={styles.input}
+            autoComplete="new-password"
+            value={newPassword}
+            onChange={(event) => setNewPassword(event.target.value)}
+          />
+
+          <label className={styles.label} htmlFor="confirm-password">
+            Confirm Password
+          </label>
+          <input
+            id="confirm-password"
+            type="password"
+            className={styles.input}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(event) => setConfirmPassword(event.target.value)}
+          />
+
+          <div className={styles.actions}>
+            <button type="button" className={styles.button} onClick={savePassword} disabled={busy}>
+              {busy ? "Saving..." : "Save Password"}
+            </button>
+          </div>
+
+          {authError ? <p className={styles.error}>{authError}</p> : null}
+          {info ? <p className={styles.info}>{info}</p> : null}
+        </section>
+      </main>
+    );
+  }
+
   if (!authUser || !profile) {
     return (
       <main className={styles.page}>
         <section className={styles.authCard}>
           <h1 className={styles.title}>Superadmin Login</h1>
-          <p className={styles.subtitle}>Use email OTP authentication to access StudioVerse admin controls.</p>
+          <p className={styles.subtitle}>Sign in with your password, or use an email code if you are new or forgot it.</p>
 
           <label className={styles.label} htmlFor="admin-email">
             Email Address
@@ -1802,30 +1929,60 @@ export default function SuperAdminPortal() {
             onChange={(event) => setLoginEmail(event.target.value)}
           />
 
-          <div className={styles.actions}>
-            <button type="button" className={styles.button} onClick={sendOtp} disabled={busy}>
-              {busy ? "Sending..." : "Send Code"}
-            </button>
-          </div>
-
-          <label className={styles.label} htmlFor="otp">
-            Verification Code
+          <label className={styles.label} htmlFor="admin-password">
+            Password
           </label>
           <input
-            id="otp"
+            id="admin-password"
+            type="password"
             className={styles.input}
-            placeholder="Enter 6-digit code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            value={otp}
-            onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+            autoComplete="current-password"
+            value={loginPassword}
+            onChange={(event) => setLoginPassword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !busy) void passwordLogin();
+            }}
           />
 
-          <div className={styles.actions}>
-            <button type="button" className={styles.button} onClick={verifyOtp} disabled={busy || !otpSent}>
-              {busy ? "Verifying..." : "Verify Code"}
+          <div className={`${styles.actions} ${styles.actionsSplit}`}>
+            <button type="button" className={styles.button} onClick={passwordLogin} disabled={busy || !loginPassword}>
+              {busy ? "Signing in..." : "Sign In"}
+            </button>
+            <button
+              type="button"
+              className={styles.button}
+              onClick={() => {
+                setResetPassword(true);
+                void sendOtp();
+              }}
+              disabled={busy}
+            >
+              OTP Login
             </button>
           </div>
+
+          {otpSent ? (
+            <>
+              <label className={styles.label} htmlFor="otp">
+                Verification Code
+              </label>
+              <input
+                id="otp"
+                className={styles.input}
+                placeholder="Enter code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={otp}
+                onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 8))}
+              />
+
+              <div className={styles.actions}>
+                <button type="button" className={styles.button} onClick={verifyOtp} disabled={busy || otp.length < 6}>
+                  {busy ? "Verifying..." : "Verify Code"}
+                </button>
+              </div>
+            </>
+          ) : null}
 
           {authError ? <p className={styles.error}>{authError}</p> : null}
           {info ? <p className={styles.info}>{info}</p> : null}
@@ -2914,7 +3071,7 @@ export default function SuperAdminPortal() {
                 ))}
               </select>
               <p className={styles.subtitle}>
-                Seed competencies for this tenant first if the dropdown is empty.
+                The standard frameworks are added to this tenant automatically when you save.
               </p>
             </section>
 

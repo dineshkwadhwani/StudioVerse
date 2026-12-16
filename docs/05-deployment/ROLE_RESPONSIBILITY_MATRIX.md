@@ -15,12 +15,12 @@ For end-to-end regression order and testable flows, use the companion journey do
 
 ## Code-Trace Notes For Testing
 
-The following workflow notes were revalidated from code paths in May 2026 and should be treated as part of the current responsibility model when planning tests.
+The following workflow notes were revalidated from code paths in May 2026 and re-checked after the Supabase migration (December 2026) and should be treated as part of the current responsibility model when planning tests.
 
-- Tenant activation readiness is derived from `mailConfig`, `walletConfig.cashout`, `botConfig`, and whether at least one published resource exists for the tenant.
+- Tenant activation readiness is derived from `mail_config`, `wallet_config.cashout`, `bot_config`, and whether at least one published resource exists for the tenant (columns on the `tenants` table).
 - Landing-page runtime toggles currently control Programs, Tools, and Events section visibility, labels, intros, and carousel limits.
 - SuperAdmin invitation-based user creation does not immediately create a wallet for invited users; wallet creation and treasury impact occur when the invited user claims and completes registration.
-- Company and Professional scoped user creation does create the user, wallet, and initial wallet transaction immediately in the server route.
+- Company and Professional scoped user creation does create the user, wallet, and initial wallet transaction immediately in the server route (`/api/users/create-scoped`, service role).
 - Profile completion, assignment eligibility, and the 100% profile completion reward are computed during `saveUserProfile()`.
 - Non-SuperAdmin publishing and promotion flows depend on listing and promotion packages, and they enter approval queues instead of going live immediately.
 
@@ -31,8 +31,12 @@ The following workflow notes were revalidated from code paths in May 2026 and sh
 | Self-register as Company | — | ✓ | — | — |
 | Self-register as Professional | — | — | ✓ | — |
 | Self-register as Individual | — | — | — | ✓ |
-| Super Admin account created via master seed | ✓ | — | — | — |
-| Login (phone/email OTP) | ✓ | ✓ | ✓ | ✓ |
+| Super Admin account created via service-role bootstrap (`scripts/bootstrap-superadmin.mjs`) or by another superadmin | ✓ | — | — | — |
+| Login by email OTP | ✓ (via `/admin`) | ✓ | ✓ | ✓ |
+| Login by email + password | ✓ (via `/admin`) | ✓ | ✓ | ✓ |
+| Set / reset own password (OTP-verified) | ✓ | ✓ | ✓ | ✓ |
+| Sign in through a studio modal | — (redirected to `/admin`) | ✓ | ✓ | ✓ |
+| Claim a pending invitation on first sign-in (by email) | — | ✓ | ✓ | ✓ |
 
 ---
 
@@ -41,12 +45,14 @@ The following workflow notes were revalidated from code paths in May 2026 and sh
 | Operation | SA | C | P | I |
 |---|:---:|:---:|:---:|:---:|
 | Create tenant | ✓ | — | — | — |
-| Edit tenant metadata (name, slug) | ✓ | — | — | — |
+| Edit tenant metadata (name, slug) — `tenants.id/name` (shim exposes `tenantId`/`tenantName`) | ✓ | — | — | — |
 | Configure landing page sections (on/off, labels, limits) | ✓ | — | — | — |
 | Configure wallet settings (opening coins, referral coins, cashout min) | ✓ | — | — | — |
 | Configure mail settings (from email, from name) | ✓ | — | — | — |
 | Configure bot settings (visibility, persona, message cap) | ✓ | — | — | — |
-| Tenant activation checklist (planned) | ✓ | — | — | — |
+| Tenant activation checklist (gates `active` status) | ✓ | — | — | — |
+| Choose / seed competency framework template | ✓ | — | — | — |
+| Seed reference data (packages, taxonomy, languages) | ✓ | — | — | — |
 
 ---
 
@@ -277,4 +283,39 @@ These are the highest-value regression clusters to run against the matrix above.
 
 ---
 
-*Generated from StudioVerse codebase audit — May 2026*
+## 17. Search, Messaging & Leads (E16)
+
+| Operation | SA | C | P | I |
+|---|:---:|:---:|:---:|:---:|
+| Universal search (scope per tenant `searchConfig`) | ✓ | ✓ | ✓ | ◐ no Individuals category |
+| Send intro message | — | ✓ | ✓ | ✓ |
+| Read messages addressed to me (RLS: sender or receiver only) | ✓ own | ✓ own | ✓ own | ✓ own |
+| Unlock lead / message (coin fee; treasury credited by trigger) | — | ✓ | ✓ | ✓ |
+| Configure lead fees | ✓ | — | — | — |
+
+## 18. Development Plans (E18)
+
+| Operation | SA | C | P | I |
+|---|:---:|:---:|:---:|:---:|
+| Create plan for a subject in own association | ✓ | ✓ | ✓ | — |
+| View plan (subject, creator, associated company/professional) | ✓ | ◐ | ◐ | ◐ own |
+| Delete plan | ✓ | — | — | — |
+| Change plan identity fields (tenant/creator/subject) | — | — | — | — (immutable trigger) |
+
+## Enforcement Reality (Supabase, December 2026)
+
+Permissions above are the **product intent**. Where each is enforced:
+
+| Layer | Mechanism |
+|---|---|
+| Route access | `src/proxy.ts` `PROTECTED_ROUTE_RULES` (role from `users.user_type` after `supabase.auth.getUser()`) |
+| Row access | RLS policies + `app.is_superadmin()/is_company()/is_professional()` (`supabase/migrations/…02_rls.sql`) |
+| Column protection | `guard_user_columns` (non-superadmins cannot change `id`, `user_type`, `tenant_id`, `email`, `legacy_firebase_uid`), `guard_plan_immutables`, `guard_coin_request_update` |
+| Trusted logic | `/api/fn/[name]` handlers (wallet rewards, treasury, leads, content create/update, seeding) and `/api/users/create-scoped` |
+| UI | Menus/labels from tenant config |
+
+Known places where RLS is **weaker than intent** (tracked in `docs/06-quality-testing/markdown/RULES_AUDIT_2026-12.md`): wallet/ledger client writes, `programs`/`events`/`assessments` writable by any signed-in user, cross-tenant reads (no tenant predicate), open `users_select`. Do not rely on RLS alone for the "—" cells in sections 4–9 until Phase 7 hardening lands; the UI/proxy and server functions enforce them today.
+
+---
+
+*Refreshed against code — December 2026 (Supabase)*

@@ -71,7 +71,7 @@ type Schema = Record<string, Record<string, ColumnKind>>;
 const SCHEMA = DB_SCHEMA as unknown as Schema;
 
 const PRIMARY_KEY_OVERRIDES: Record<string, string> = { earning_packages: "tenant_id" };
-const FIELD_ALIASES: Record<string, Record<string, string>> = { users: { uid: "id" } };
+const FIELD_ALIASES: Record<string, Record<string, string>> = { users: { uid: "id" }, tenants: { tenantId: "id", tenantName: "name" } };
 const DOC_COLLECTION_ALIASES: Record<string, string> = {
   assessmentReports: "assessment_reports",
   assessmentQuestions: "assessment_questions",
@@ -150,6 +150,10 @@ function rowToDoc(table: string, row: Record<string, unknown>): DocumentData {
 
   const pk = primaryKey(table);
   if (table === "users") doc.uid = row.id;
+  if (table === "tenants") {
+    doc.tenantId = row.id;
+    doc.tenantName = row.name;
+  }
   if ((table === "wallets" || table === "wallet_transactions") && row.user_id == null) doc.userId = TREASURY_OWNER_USER_ID;
   if (pk === "tenant_id") doc.id = row.tenant_id;
   return doc;

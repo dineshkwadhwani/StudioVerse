@@ -8,7 +8,7 @@ Single source of truth for how the code is organised today. **Code is truth**; p
 - Backend: **Supabase** — Postgres + RLS, Auth (email OTP + password), Storage. The former Firebase backend was migrated (Phases 0–6 done).
 - Server logic: Next.js route handlers + `src/server/functions/*` (replaces Firebase Cloud Functions).
 - Mail: Resend. Payments: Razorpay (per-studio keys). AI: Groq. Deploy: Vercel (`vercel.json` has the notifications cron).
-- Legacy leftovers still in the repo: `functions/` (old Firebase Functions), `firestore.rules`, `storage.rules`, `firebase.json`, `scripts/reset-firestore-test.mjs`, `tests/rules/*` (emulator-based). They are not part of the runtime path; do not extend them.
+- Legacy leftovers still in the repo: `functions/` (old Firebase Functions), `firestore.rules`, `storage.rules`, `firebase.json`, `scripts/reset-firestore-test.mjs`, `tests/rules/*` (emulator-based). They are not part of the runtime path; do not extend them. Root `tsconfig.json` excludes `functions/` from the Next.js build; the legacy directory has its own TypeScript configuration.
 
 ## 2. Layout and module map
 

@@ -70,7 +70,8 @@ export type ProgramWriteInput = z.infer<typeof programWriteSchema>;
 
 export function validateProgramBusinessRules(input: ProgramWriteInput): string[] {
   const issues: string[] = [];
-  const isPublishing = input.status === "published" || input.publicationState === "published";
+  const isPublishing = input.status === "published" || input.publicationState === "published" ||
+    input.publicationState === "pending_publication_review";
   const tenantIds = input.tenantIds && input.tenantIds.length > 0 ? input.tenantIds : [input.tenantId];
 
   if (!input.tenantId.trim()) {
@@ -81,12 +82,8 @@ export function validateProgramBusinessRules(input: ProgramWriteInput): string[]
     issues.push("At least one tenant is required.");
   }
 
-  if (input.ownershipScope !== "platform") {
-    issues.push("Only platform-owned Programs are supported in this epic.");
-  }
-
-  if (input.ownerEntityId !== null) {
-    issues.push("ownerEntityId must be null for platform-owned Programs.");
+  if ((input.ownershipScope === "platform") !== (input.ownerEntityId === null)) {
+    issues.push("Programs must have a creator owner unless platform-owned.");
   }
 
   if (input.availableFrom && input.expiresAt && Date.parse(input.availableFrom) > Date.parse(input.expiresAt)) {
@@ -101,7 +98,7 @@ export function validateProgramBusinessRules(input: ProgramWriteInput): string[]
     issues.push("promotionPackageId is required when promotion is approved.");
   }
 
-  if (input.listingStatus === "requested" && !input.listingPackageId) {
+  if (input.listingStatus === "requested" && !input.listingPackageId && input.ownershipScope !== "platform") {
     issues.push("listingPackageId is required when listing approval is requested.");
   }
 

@@ -41,18 +41,6 @@ function isInTenantScope(record: Pick<ProgramRecord, "tenantId" | "tenantIds">, 
   return (record.tenantIds ?? []).some((value) => normalizeTenantToken(value) === target);
 }
 
-function canViewVisibility(args: {
-  visibility: ProgramRecord["visibility"];
-  isLoggedIn: boolean;
-  role: UserRole | null;
-}): boolean {
-  if (args.visibility !== "private") {
-    return true;
-  }
-
-  return args.isLoggedIn && (args.role === "professional" || args.role === "individual");
-}
-
 export default function ProgramsPage({ config }: Props) {
   const [programs, setPrograms] = useState<ProgramRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -76,7 +64,9 @@ export default function ProgramsPage({ config }: Props) {
         const allPrograms = await listPrograms();
         const nextPrograms = allPrograms
           .filter((item) => isInTenantScope(item, config.id))
-          .filter((item) => item.status === "published" && item.publicationState === "published")
+          .filter((item) => item.visibility === "public" &&
+            (!item.catalogVisibility || item.catalogVisibility === "tenant_wide") &&
+            item.status === "published" && item.publicationState === "published")
           .sort((a, b) => {
             if (a.promoted !== b.promoted) {
               return a.promoted ? -1 : 1;
@@ -169,16 +159,12 @@ export default function ProgramsPage({ config }: Props) {
   }, [programs]);
 
   const visiblePrograms = useMemo(() => {
-    const visibilityFiltered = programs.filter((item) =>
-      canViewVisibility({ visibility: item.visibility, isLoggedIn, role }),
-    );
-
     if (selectedDeliveryType === "all") {
-      return visibilityFiltered;
+      return programs;
     }
 
-    return visibilityFiltered.filter((item) => item.deliveryType === selectedDeliveryType);
-  }, [isLoggedIn, programs, role, selectedDeliveryType]);
+    return programs.filter((item) => item.deliveryType === selectedDeliveryType);
+  }, [programs, selectedDeliveryType]);
 
   const heroImage =
     config.landingContent?.heroImages?.programs ||

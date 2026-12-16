@@ -12,6 +12,7 @@ type RazorpayPaymentResponse = {
   id: string;
   order_id: string;
   amount: number;
+  currency: string;
   status: string;
   method?: string;
   captured?: boolean;
@@ -213,5 +214,24 @@ export function verifyRazorpaySignature(input: {
 
   const payload = `${input.razorpayOrderId}|${input.razorpayPaymentId}`;
   const expected = crypto.createHmac("sha256", keySecret).update(payload).digest("hex");
-  return expected === input.razorpaySignature;
+  return safeEqual(expected, input.razorpaySignature);
+}
+
+function safeEqual(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function signPurchaseOrder(tenantId: string, fields: unknown[]): string {
+  const secret = readKeySecret(tenantId);
+  if (!secret) throw new Error("Razorpay secret is not configured.");
+  return crypto.createHmac("sha256", secret)
+    .update("studioverse-purchase-v1:")
+    .update(JSON.stringify(fields))
+    .digest("hex");
+}
+
+export function verifyPurchaseOrderSignature(tenantId: string, fields: unknown[], signature: string): boolean {
+  return safeEqual(signPurchaseOrder(tenantId, fields), signature);
 }

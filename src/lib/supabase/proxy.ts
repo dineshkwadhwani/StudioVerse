@@ -1,6 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import type { NextRequest, NextResponse } from "next/server";
-import { isStudioRole, type StudioRole } from "@/lib/auth/types";
+import { isRegisterableRole, type StudioRole } from "@/lib/auth/types";
 
 type CookieToSet = Parameters<NextResponse["cookies"]["set"]>;
 
@@ -11,7 +11,7 @@ export type ProxyAuth = {
 };
 
 // Verifies the session with Supabase Auth (not by trusting client-set cookies) and resolves the user's role.
-export async function resolveProxyAuth(request: NextRequest): Promise<ProxyAuth> {
+export async function resolveProxyAuth(request: NextRequest, tenantId: string): Promise<ProxyAuth> {
   const pending: CookieToSet[] = [];
 
   const applyCookies = <T extends NextResponse>(response: T): T => {
@@ -35,7 +35,16 @@ export async function resolveProxyAuth(request: NextRequest): Promise<ProxyAuth>
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) return { role: null, applyCookies };
 
-  const { data: row } = await supabase.from("users").select("user_type").eq("id", data.user.id).maybeSingle();
-  const role = isStudioRole(row?.user_type) ? row.user_type : null;
+  const { data: row, error: profileError } = await supabase.from("users").select("user_type, tenant_id, status").eq("id", data.user.id).maybeSingle();
+  if (profileError) console.error("[proxy] profile lookup failed", profileError.message);
+  if (profileError || !row) return { role: null, applyCookies };
+  if (row.user_type === "superadmin") {
+    return { role: row.status === "active" ? "superadmin" : null, applyCookies };
+  }
+  const { data: membership, error: membershipError } = await supabase.from("tenant_memberships")
+    .select("user_type, status").eq("user_id", data.user.id).eq("tenant_id", tenantId).maybeSingle();
+  if (membershipError) console.error("[proxy] membership lookup failed", membershipError.message);
+  const role = !membershipError && membership?.status === "active" && isRegisterableRole(membership.user_type)
+    ? membership.user_type : null;
   return { role, applyCookies };
 }

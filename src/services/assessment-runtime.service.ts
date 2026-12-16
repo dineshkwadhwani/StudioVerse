@@ -82,7 +82,7 @@ function calculateRawScore(answers: AssessmentAnswerRecord[]): number {
   return Math.round((correctCount / answers.length) * 100);
 }
 
-export async function getAssessmentLaunchPayload(assignmentId: string): Promise<AssessmentLaunchPayload> {
+export async function getAssessmentLaunchPayload(assignmentId: string, tenantId: string): Promise<AssessmentLaunchPayload> {
   const assignmentSnap = await getDoc(doc(db, "assignments", assignmentId));
   if (!assignmentSnap.exists()) {
     throw new Error("Assignment not found.");
@@ -93,6 +93,9 @@ export async function getAssessmentLaunchPayload(assignmentId: string): Promise<
     ...(assignmentSnap.data() as Omit<AssignmentRecord, "id">),
   };
 
+  if (!tenantId || assignment.tenantId !== tenantId) {
+    throw new Error("Assignment not found in this studio.");
+  }
   if (assignment.activityType !== "assessment") {
     throw new Error("This activity is not an assessment.");
   }
@@ -107,6 +110,9 @@ export async function getAssessmentLaunchPayload(assignmentId: string): Promise<
     ...(assessmentSnap.data() as Omit<AssessmentRecord, "id">),
   };
 
+  if (assessment.tenantId !== tenantId && !assessment.tenantIds?.includes(tenantId)) {
+    throw new Error("Assessment not found in this studio.");
+  }
   const questionsSnap = await getDocs(
     query(collection(db, "assessmentQuestions"), where("assessmentId", "==", assessment.id))
   );
@@ -209,12 +215,15 @@ export async function saveAssessmentCompletion(
 }
 
 export async function getLatestAssessmentReportByAssignmentId(
-  assignmentId: string
+  assignmentId: string,
+  tenantId: string,
 ): Promise<AssessmentReportRecord | null> {
+  if (!tenantId) throw new Error("A studio is required to load the report.");
   try {
     const baseQuery = query(
       collection(db, "assessmentReports"),
-      where("assignmentId", "==", assignmentId)
+      where("assignmentId", "==", assignmentId),
+      where("tenantId", "==", tenantId),
     );
 
     const reportSnap = await getDocs(baseQuery);
@@ -226,7 +235,7 @@ export async function getLatestAssessmentReportByAssignmentId(
     const reports = reportSnap.docs.map((row) => ({
       id: row.id,
       ...(row.data() as Omit<AssessmentReportRecord, "id">),
-    }));
+    })).filter((row) => row.tenantId === tenantId);
 
     reports.sort((left, right) => toMillis(right.createdAt) - toMillis(left.createdAt));
     return reports[0] ?? null;

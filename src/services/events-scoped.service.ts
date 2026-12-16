@@ -6,6 +6,7 @@
 import { listEvents } from "@/services/events.service";
 import { getUserById, listManagedUsersForCompany } from "@/services/manage-users.service";
 import type { EventRecord } from "@/types/event";
+import { canEditCreatorRecord } from "@/lib/content/creator-ownership";
 
 export type UserScopeContext = {
   userId: string;
@@ -42,8 +43,8 @@ export async function getScopedEvents(
   }
 
   // For company and professional, need to fetch user details
-  const userRecord = await getUserById(context.userId);
-  if (!userRecord) {
+  const userRecord = await getUserById(context.userId, context.tenantId);
+  if (!userRecord || userRecord.userType !== context.role) {
     return [];
   }
 
@@ -108,11 +109,7 @@ export function canUserEditEvent(
     return true;
   }
 
-  if (event.createdBy === context.userId) {
-    return true;
-  }
-
-  return false;
+  return canEditCreatorRecord(event, context.tenantId, context.userId, context.role);
 }
 
 /**
@@ -123,5 +120,5 @@ export function canUserTryOrAssignEvent(
   context: UserScopeContext
 ): boolean {
   // Users who don't own can try/assign
-  return !canUserEditEvent(event, context);
+  return event.createdBy !== context.userId && !canUserEditEvent(event, context);
 }

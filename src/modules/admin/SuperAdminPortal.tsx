@@ -51,7 +51,7 @@ import type { InvitationUserType } from "@/types/invitation";
 import { getTenantMailConfig, sendInvitationEmail } from "@/services/mail.service";
 import { getTenantConfigById } from "@/tenants";
 import { backfillTenantTreasuryWallets, buildWalletId, getTenantRegistrationFreeCoins, listWalletSummary } from "@/services/wallet.service";
-import { getAssignmentsForAssignerContext } from "@/services/assignment.service";
+import { getPlatformAssignmentsForAssigner } from "@/services/assignment.service";
 import type { AssignmentRecord } from "@/types/assignment";
 import type { ReferredType, ReferralRecord, ReferralStatus } from "@/types/referral";
 import type { WalletUserType } from "@/types/wallet";
@@ -68,7 +68,7 @@ import { COMPETENCY_TEMPLATES } from "@/config/competency-templates";
 import { seedCompetencies } from "@/services/competencies.service";
 import { listCompetencyFrameworksForTenant } from "@/services/tenant-competency.service";
 import type { CompetencyRecord } from "@/types/competency";
-import { createSuperadminUser } from "@/services/admin-users.service";
+import { createSuperadminUser, listAdminUserMemberships, mapAdminMembershipDirectory, updateAdminUserMembership } from "@/services/admin-users.service";
 
 type MenuKey =
   | "dashboard"
@@ -110,6 +110,10 @@ type AppUser = {
   updatedAt?: Timestamp;
   isInvitation?: boolean;
   invitationId?: string;
+  associatedCompanyId?: string | null;
+  associatedProfessionalId?: string | null;
+  userUpdatedAt?: string;
+  membershipUpdatedAt?: string;
 };
 
 type TenantRecord = {
@@ -199,6 +203,12 @@ type UserFormState = {
   status: Status;
   tenantId: string;
   companyName: string;
+  associatedCompanyId: string;
+  associatedProfessionalId: string;
+  userUpdatedAt: string;
+  membershipUpdatedAt: string;
+  originalFullName: string;
+  originalPhone: string;
 };
 
 type TenantLandingFormState = {
@@ -402,6 +412,12 @@ const EMPTY_USER_FORM: UserFormState = {
   status: "active",
   tenantId: "",
   companyName: "",
+  associatedCompanyId: "",
+  associatedProfessionalId: "",
+  userUpdatedAt: "",
+  membershipUpdatedAt: "",
+  originalFullName: "",
+  originalPhone: "",
 };
 
 const EMPTY_TENANT_FORM: TenantFormState = {
@@ -875,10 +891,7 @@ export default function SuperAdminPortal() {
 
     void (async () => {
       try {
-        const rows = await getAssignmentsForAssignerContext({
-          tenantId: profile.tenantId || "platform",
-          assignerIds: [profile.id, profile.uid ?? ""].filter(Boolean),
-        });
+        const rows = await getPlatformAssignmentsForAssigner();
 
         setAssignedActivities(rows);
       } catch (error) {
@@ -1007,26 +1020,12 @@ export default function SuperAdminPortal() {
 
   async function loadUsers() {
     try {
-      const [usersSnap, invitationsSnap] = await Promise.all([
-        getDocs(collection(db, "users")),
+      const [directory, invitationsSnap] = await Promise.all([
+        listAdminUserMemberships(),
         getDocs(query(collection(db, "invitations"), where("status", "==", "pending"))),
       ]);
 
-      const claimed: AppUser[] = usersSnap.docs.map((entry) => {
-        const data = entry.data() as Record<string, unknown>;
-        return {
-          id: entry.id,
-          fullName: String(data.fullName ?? ""),
-          email: String(data.email ?? ""),
-          phoneE164: String(data.phoneE164 ?? ""),
-          userType: (data.userType as AppUserType) ?? "individual",
-          status: (data.status as Status) ?? "active",
-          tenantId: String(data.tenantId ?? ""),
-          companyName: String(data.companyName ?? ""),
-          createdAt: data.createdAt as Timestamp | undefined,
-          updatedAt: data.updatedAt as Timestamp | undefined,
-        };
-      });
+      const claimed: AppUser[] = mapAdminMembershipDirectory(directory);
 
       const invited: AppUser[] = invitationsSnap.docs.map((entry) => {
         const data = entry.data() as Record<string, unknown>;
@@ -1267,6 +1266,12 @@ export default function SuperAdminPortal() {
       status: target.status,
       tenantId: target.tenantId ?? "",
       companyName: target.companyName ?? "",
+      associatedCompanyId: target.associatedCompanyId ?? "",
+      associatedProfessionalId: target.associatedProfessionalId ?? "",
+      userUpdatedAt: target.userUpdatedAt ?? "",
+      membershipUpdatedAt: target.membershipUpdatedAt ?? "",
+      originalFullName: target.fullName ?? "",
+      originalPhone: target.phoneE164 ?? "",
     });
     setUserModalOpen(true);
   }
@@ -1530,16 +1535,17 @@ export default function SuperAdminPortal() {
 
     try {
       const trimmedName = userForm.fullName.trim();
-      const normalizedPhone = normalizePhone(userForm.phoneE164);
+      const normalizedPhone = userForm.phoneE164.trim() ? normalizePhone(userForm.phoneE164) : "";
       const normalizedEmail = userForm.email.trim();
       const normalizedTenantId = userForm.userType === "superadmin" ? "platform" : userForm.tenantId.trim();
       const normalizedCompanyName = userForm.companyName.trim();
 
-      if (!trimmedName) {
+      if ((!userForm.id || userForm.fullName !== userForm.originalFullName) && !trimmedName) {
         throw new Error("Name is required.");
       }
 
-      if (!normalizedPhone || normalizedPhone === "+" || normalizedPhone.length < 10) {
+      if ((!userForm.id && !normalizedPhone) || ((!userForm.id || userForm.phoneE164 !== userForm.originalPhone) &&
+          normalizedPhone && (normalizedPhone === "+" || normalizedPhone.length < 10))) {
         throw new Error("Phone number is required and must be valid.");
       }
 
@@ -1555,20 +1561,16 @@ export default function SuperAdminPortal() {
         throw new Error("Company name is required when user type is company.");
       }
 
-      const payload = {
-        fullName: trimmedName,
-        email: normalizedEmail,
-        phoneE164: normalizedPhone,
-        userType: userForm.userType,
-        status: userForm.status,
-        tenantId: normalizedTenantId,
-        companyName: normalizedCompanyName || "",
-        createdBy: profile.id,
-        updatedAt: serverTimestamp(),
-      };
-
       if (userForm.id) {
-        await updateDoc(doc(db, "users", userForm.id), payload);
+        await updateAdminUserMembership({
+          userId: userForm.id, tenantId: normalizedTenantId, userType: userForm.userType,
+          status: userForm.status,
+          fullName: userForm.fullName === userForm.originalFullName ? null : trimmedName,
+          phone: userForm.phoneE164 === userForm.originalPhone ? null : normalizedPhone,
+          companyName: normalizedCompanyName, associatedCompanyId: userForm.associatedCompanyId || null,
+          associatedProfessionalId: userForm.associatedProfessionalId || null,
+          userUpdatedAt: userForm.userUpdatedAt, membershipUpdatedAt: userForm.membershipUpdatedAt || null,
+        });
       } else if (userForm.userType === "superadmin") {
         await createSuperadminUser({
           fullName: trimmedName,
@@ -2404,7 +2406,7 @@ export default function SuperAdminPortal() {
                 ) : (
                   <div className={styles.userStack}>
                     {filteredUsers.map((item) => (
-                      <section key={item.id} className={styles.userItem}>
+                      <section key={`${item.isInvitation ? "invitation" : "user"}:${item.id}:${item.tenantId}`} className={styles.userItem}>
                         <div>
                           <div className={styles.userNameRow}>
                             <p className={styles.userName}>{item.fullName}</p>
@@ -2416,6 +2418,7 @@ export default function SuperAdminPortal() {
                           </div>
                           <p className={styles.userMeta}>{item.email}</p>
                           <p className={styles.userMeta}>{item.phoneE164}</p>
+                          <p className={styles.userMeta}>{item.tenantId} · {getUsersFilterLabel(item.userType)}</p>
                         </div>
 
                         <div className={styles.userActions}>
@@ -2874,7 +2877,7 @@ export default function SuperAdminPortal() {
             <div className={styles.modalBody}>
 
             <label className={styles.label} htmlFor="user-name">
-              Name
+              Name (shared across studios)
             </label>
             <input
               id="user-name"
@@ -2884,17 +2887,17 @@ export default function SuperAdminPortal() {
             />
 
             <label className={styles.label} htmlFor="user-email">
-              Email
+              Email (shared; read-only)
             </label>
             <input
               id="user-email"
               className={styles.input}
               value={userForm.email}
-              onChange={(event) => setUserForm((prev) => ({ ...prev, email: event.target.value }))}
+              readOnly
             />
 
             <label className={styles.label} htmlFor="user-phone">
-              Phone
+              Phone (shared across studios)
             </label>
             <input
               id="user-phone"
@@ -2904,24 +2907,30 @@ export default function SuperAdminPortal() {
             />
 
             <label className={styles.label} htmlFor="user-type">
-              Type
+              Studio Role
             </label>
             <select
               id="user-type"
               className={styles.select}
               value={userForm.userType}
               onChange={(event) =>
-                setUserForm((prev) => ({ ...prev, userType: event.target.value as AppUserType }))
+                setUserForm((prev) => {
+                  const role = event.target.value as AppUserType;
+                  return { ...prev, userType: role,
+                    associatedCompanyId: role === "company" ? "" : prev.associatedCompanyId,
+                    associatedProfessionalId: role !== "individual" ? "" : prev.associatedProfessionalId };
+                })
               }
+              disabled={userForm.userType === "superadmin"}
             >
-              <option value="superadmin">Superadmin</option>
+              {userForm.userType === "superadmin" ? <option value="superadmin">Superadmin</option> : null}
               <option value="company">Company</option>
               <option value="professional">Professional</option>
               <option value="individual">Individual</option>
             </select>
 
             <label className={styles.label} htmlFor="user-status">
-              Status
+              {userForm.userType === "superadmin" ? "Platform Status" : "Studio Status"}
             </label>
             <select
               id="user-status"
@@ -2940,18 +2949,50 @@ export default function SuperAdminPortal() {
               id="user-tenant-id"
               className={styles.input}
               value={userForm.tenantId}
-              onChange={(event) => setUserForm((prev) => ({ ...prev, tenantId: event.target.value }))}
+              readOnly
             />
 
             <label className={styles.label} htmlFor="user-company-name">
-              Company Name
+              Studio Company Name (display)
             </label>
             <input
               id="user-company-name"
               className={styles.input}
               value={userForm.companyName}
               onChange={(event) => setUserForm((prev) => ({ ...prev, companyName: event.target.value }))}
+              disabled={userForm.userType === "superadmin"}
             />
+
+            {userForm.userType !== "company" && userForm.userType !== "superadmin" ? (
+              <>
+                <label className={styles.label} htmlFor="user-associated-company">Associated Company</label>
+                <select id="user-associated-company" className={styles.select} value={userForm.associatedCompanyId}
+                  onChange={(event) => setUserForm((prev) => ({ ...prev, associatedCompanyId: event.target.value }))}>
+                  <option value="">No associated company</option>
+                  {userForm.associatedCompanyId && !users.some((entry) => entry.id === userForm.associatedCompanyId && entry.tenantId === userForm.tenantId && entry.userType === "company" && entry.status === "active") ? (
+                    <option value={userForm.associatedCompanyId}>Unavailable company — clear to continue</option>
+                  ) : null}
+                  {users.filter((entry) => !entry.isInvitation && entry.tenantId === userForm.tenantId && entry.userType === "company" && entry.status === "active" && entry.id !== userForm.id).map((entry) => (
+                    <option key={entry.id} value={entry.id}>{entry.companyName || entry.fullName} ({entry.email})</option>
+                  ))}
+                </select>
+              </>
+            ) : null}
+            {userForm.userType === "individual" ? (
+              <>
+                <label className={styles.label} htmlFor="user-associated-professional">Associated Professional</label>
+                <select id="user-associated-professional" className={styles.select} value={userForm.associatedProfessionalId}
+                  onChange={(event) => setUserForm((prev) => ({ ...prev, associatedProfessionalId: event.target.value }))}>
+                  <option value="">No associated professional</option>
+                  {userForm.associatedProfessionalId && !users.some((entry) => entry.id === userForm.associatedProfessionalId && entry.tenantId === userForm.tenantId && entry.userType === "professional" && entry.status === "active") ? (
+                    <option value={userForm.associatedProfessionalId}>Unavailable professional — clear to continue</option>
+                  ) : null}
+                  {users.filter((entry) => !entry.isInvitation && entry.tenantId === userForm.tenantId && entry.userType === "professional" && entry.status === "active" && entry.id !== userForm.id).map((entry) => (
+                    <option key={entry.id} value={entry.id}>{entry.fullName} ({entry.email})</option>
+                  ))}
+                </select>
+              </>
+            ) : null}
 
             <div className={styles.actions}>
               <button type="button" className={styles.button} onClick={saveUser} disabled={busy}>

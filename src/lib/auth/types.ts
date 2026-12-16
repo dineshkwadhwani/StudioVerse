@@ -20,9 +20,10 @@ export type SessionProfile = {
   name: string;
   email: string;
   phone: string;
+  associatedCompanyId?: string;
+  associatedProfessionalId?: string;
 };
 
 export type SessionBootstrapResult =
   | { status: "ok"; profile: SessionProfile; claimed: boolean }
-  | { status: "no-profile" }
-  | { status: "wrong-studio"; tenantId: string };
+  | { status: "no-profile" };

@@ -39,37 +39,52 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = getSupabaseAdmin();
-  const existing = await admin.from("users").select("id").eq("id", user.id).maybeSingle();
-  if (existing.data) {
-    return NextResponse.json({ error: "You are already registered." }, { status: 409 });
+  const existing = await admin.from("users").select("status, user_type").eq("id", user.id).maybeSingle();
+  if (existing.error) {
+    console.error("[auth/register] profile lookup failed", existing.error.message);
+    return NextResponse.json({ error: "Registration failed. Please try again." }, { status: 500 });
   }
+  if (existing.data?.user_type === "superadmin") {
+    return NextResponse.json({ error: "Superadmins cannot register as studio users." }, { status: 403 });
+  }
+  const membership = await admin.from("tenant_memberships").select("status")
+    .eq("user_id", user.id).eq("tenant_id", tenantId).maybeSingle();
+  if (membership.error) {
+    console.error("[auth/register] membership lookup failed", membership.error.message);
+    return NextResponse.json({ error: "Registration failed. Please try again." }, { status: 500 });
+  }
+  if (membership.data) {
+    return NextResponse.json({ error: membership.data.status === "active" ? "You are already registered." : "This studio membership is inactive." }, { status: membership.data.status === "active" ? 409 : 403 });
+  }
+  const invitation = await admin.from("invitations").select("id")
+    .eq("tenant_id", tenantId).eq("email", user.email.toLowerCase()).eq("status", "pending").limit(1);
+  if (invitation.error) {
+    console.error("[auth/register] invitation lookup failed", invitation.error.message);
+    return NextResponse.json({ error: "Registration failed. Please try again." }, { status: 500 });
+  }
+  if (invitation.data?.length) {
+    return NextResponse.json({ error: "You have a pending invitation. Sign in to accept it." }, { status: 409 });
+  }
+  const registered = await admin.rpc("register_tenant_membership", {
+    p_user_id: user.id,
+    p_tenant_id: tenantId,
+    p_email: user.email.toLowerCase(),
+    p_user_type: userType,
+    p_full_name: fullName,
+    p_phone: cleanPhone(body.phone),
+    p_company_name: userType === "company" ? companyName : null,
+    p_position: position || null,
+  });
 
-  const inserted = await admin
-    .from("users")
-    .insert({
-      id: user.id,
-      tenant_id: tenantId,
-      email: user.email.toLowerCase(),
-      phone_e164: cleanPhone(body.phone),
-      full_name: fullName,
-      user_type: userType,
-      status: "active",
-      company_name: userType === "company" ? companyName : null,
-      assignment_eligible: true,
-      last_login_at: new Date().toISOString(),
-      data: position ? { companyPosition: position } : {},
-    })
-    .select("*")
-    .single();
-
-  if (inserted.error) {
-    console.error("[auth/register] insert failed", inserted.error.message);
-    const duplicate = inserted.error.code === "23505";
+  if (registered.error || !registered.data) {
+    if (registered.error) console.error("[auth/register] registration failed", registered.error.message);
+    const duplicate = registered.error?.code === "23505";
     return NextResponse.json(
-      { error: duplicate ? "This email is already registered with another studio." : "Registration failed. Please try again." },
+      { error: duplicate ? "You are already registered." : "Registration failed. Please try again." },
       { status: duplicate ? 409 : 500 },
     );
   }
-
-  return NextResponse.json({ profile: toSessionProfile(inserted.data) });
+  return NextResponse.json({ profile: toSessionProfile({
+    ...registered.data, associated_company_id: null, associated_professional_id: null,
+  }) });
 }

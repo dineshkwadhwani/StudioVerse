@@ -30,6 +30,8 @@ type UserRow = {
   full_name: string | null;
   email: string;
   phone_e164: string | null;
+  associated_company_id?: string | null;
+  associated_professional_id?: string | null;
 };
 
 export function toSessionProfile(row: UserRow): SessionProfile {
@@ -40,5 +42,7 @@ export function toSessionProfile(row: UserRow): SessionProfile {
     name: row.full_name?.trim() || "User",
     email: row.email,
     phone: row.phone_e164 ?? "",
+    associatedCompanyId: row.associated_company_id ?? undefined,
+    associatedProfessionalId: row.associated_professional_id ?? undefined,
   };
 }

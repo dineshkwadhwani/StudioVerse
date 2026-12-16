@@ -1,23 +1,19 @@
 import {
   Timestamp,
-  arrayUnion,
   collection,
   doc,
   getDoc,
   getDocs,
-  serverTimestamp,
-  setDoc,
 } from "@/lib/db/firestore";
-import { db } from "@/services/firebase";
+import { db, functions } from "@/services/firebase";
+import { httpsCallable } from "@/lib/db/functions";
 import type { AssignmentStatus } from "@/types/assignment";
 import {
-  EMPTY_DEVELOPMENT_PLAN_SUMMARY,
   type DevelopmentRecommendationActorContext,
   type DevelopmentObjectivesProfileInput,
   type DevelopmentObjectivesProfileRecord,
   type DevelopmentObjectiveRecord,
   type DevelopmentPlanDraftInput,
-  type DevelopmentDocumentType,
   type DevelopmentPlanItemRecord,
   type DevelopmentPlanListArgs,
   type DevelopmentPlanRecommendationRecord,
@@ -79,35 +75,6 @@ function mapObjectives(objectives: unknown): DevelopmentObjectiveRecord[] {
     : [];
 }
 
-function buildStoredPlan(args: {
-  planId: string;
-  input: DevelopmentPlanDraftInput;
-  objectives: DevelopmentObjectiveRecord[];
-}): Record<string, unknown> {
-  const now = Timestamp.now();
-
-  return {
-    id: args.planId,
-    planName: args.input.planName.trim(),
-    priority: args.input.priority,
-    startDate: args.input.startDate.trim(),
-    endDate: args.input.endDate.trim(),
-    status: "active",
-    objectiveStatus: args.objectives.length > 0 ? "set" : "not_set",
-    creatorUserId: args.input.creatorUserId.trim(),
-    creatorName: args.input.creatorName.trim(),
-    creatorRole: args.input.creatorRole,
-    subjectUserId: args.input.subjectUserId.trim(),
-    subjectName: args.input.subjectName.trim(),
-    subjectRole: args.input.subjectRole,
-    objectives: normalizeObjectives(args.objectives),
-    items: [],
-    summary: EMPTY_DEVELOPMENT_PLAN_SUMMARY,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
 function serializePlanItems(items: DevelopmentPlanItemRecord[]): Array<Record<string, unknown>> {
   return items.map((item) => ({
     id: item.id,
@@ -155,35 +122,10 @@ async function updatePlanInAggregate(args: {
   actorUserId: string;
   finalizedAt?: unknown;
 }): Promise<void> {
-  const aggregate = await getAggregateDocumentById(args.aggregateId);
-  if (!aggregate) {
-    throw new Error("Development plan bundle not found.");
-  }
-
-  const now = Timestamp.now();
-  const plans = Array.isArray(aggregate.data.plans) ? aggregate.data.plans : [];
-  const nextPlans = plans.map((plan) =>
-    toStringValue(plan.id) === args.planId
-      ? {
-          ...plan,
-          status: args.status,
-          items: serializePlanItems(args.items),
-          summary: args.summary,
-          ...(args.finalizedAt ? { finalizedAt: args.finalizedAt } : {}),
-          updatedAt: now,
-        }
-      : plan
-  );
-
-  await setDoc(
-    doc(db, COLLECTION, aggregate.id),
-    {
-      editorUserIds: arrayUnion(args.actorUserId.trim()),
-      plans: nextPlans,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await httpsCallable(functions, "updateMemberDevelopmentPlan")({
+    action: "items", aggregateId: args.aggregateId, planId: args.planId,
+    items: serializePlanItems(args.items), finalize: Boolean(args.finalizedAt),
+  });
 }
 
 async function getAggregateDocumentBySubject(args: {
@@ -604,6 +546,7 @@ function mapPlanFromAggregate(bundleId: string, data: Record<string, unknown>): 
         }
       : computed,
     finalizedAt: data.finalizedAt as DevelopmentPlanRecord["finalizedAt"],
+    coinsDeducted: typeof data.coinsDeducted === "number" ? data.coinsDeducted : undefined,
     createdAt: data.createdAt as DevelopmentPlanRecord["createdAt"],
     updatedAt: data.updatedAt as DevelopmentPlanRecord["updatedAt"],
   };
@@ -664,43 +607,13 @@ export async function listDevelopmentPlansForUserContext(args: DevelopmentPlanLi
 }
 
 export async function saveDevelopmentPlanDraft(input: DevelopmentPlanDraftInput): Promise<DevelopmentPlanRecord> {
-  const planId = input.id?.trim() || doc(collection(db, COLLECTION)).id;
-  const normalizedObjectives = input.objectives ?? [];
-  const aggregateId = getAggregateDocId(input.tenantId, input.subjectUserId);
-  const existing = await getAggregateDocumentBySubject({
-    tenantId: input.tenantId,
-    subjectUserId: input.subjectUserId,
-  });
-  const existingPlans = Array.isArray(existing?.data.plans) ? [...existing!.data.plans] : [];
-  const nextPlan = buildStoredPlan({
-    planId,
-    input,
-    objectives: normalizedObjectives,
-  });
-  const nextPlans = [nextPlan, ...existingPlans.filter((plan) => toStringValue(plan.id) !== planId)];
-
-  await setDoc(
-    doc(db, COLLECTION, aggregateId),
-    {
-      tenantId: input.tenantId.trim(),
-      creatorUserId: existing?.data.creatorUserId ?? input.creatorUserId.trim(),
-      creatorName: existing?.data.creatorName ?? input.creatorName.trim(),
-      creatorRole: existing?.data.creatorRole ?? input.creatorRole,
-      subjectUserId: input.subjectUserId.trim(),
-      subjectName: input.subjectName.trim(),
-      subjectRole: input.subjectRole,
-      editorUserIds: arrayUnion(input.creatorUserId.trim()),
-      objectives: existing?.data.objectives ?? normalizeObjectives(normalizedObjectives),
-      objectiveStatus: toStringValue(existing?.data.objectiveStatus) || (normalizedObjectives.length > 0 ? "set" : "not_set"),
-      plans: nextPlans,
-      planIds: nextPlans.map((plan) => toStringValue(plan.id)).filter(Boolean),
-      createdAt: existing?.data.createdAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  return mapPlanFromAggregate(aggregateId, nextPlan);
+  const { data } = await httpsCallable<object, { aggregateId: string; planId: string }>(
+    functions, "createMemberDevelopmentPlan",
+  )({ ...input, planId: input.id?.trim() || crypto.randomUUID() });
+  const saved = await getAggregateDocumentById(data.aggregateId);
+  const plan = saved?.data.plans.find((row) => row.id === data.planId);
+  if (!plan) throw new Error("The saved development plan could not be loaded.");
+  return mapPlanFromAggregate(data.aggregateId, plan);
 }
 
 export async function getDevelopmentObjectivesProfile(args: {
@@ -726,46 +639,10 @@ export async function getDevelopmentObjectivesProfile(args: {
 
 export async function saveDevelopmentObjectivesProfile(input: DevelopmentObjectivesProfileInput): Promise<DevelopmentObjectivesProfileRecord> {
   const profileId = getAggregateDocId(input.tenantId, input.subjectUserId);
-  const objectives = normalizeObjectives(input.objectives);
-  const existing = await getAggregateDocumentBySubject({
-    tenantId: input.tenantId,
-    subjectUserId: input.subjectUserId,
-  });
-
-  await setDoc(
-    doc(db, COLLECTION, profileId),
-    {
-      tenantId: input.tenantId.trim(),
-      creatorUserId: existing?.data.creatorUserId ?? input.creatorUserId.trim(),
-      creatorName: existing?.data.creatorName ?? input.creatorName.trim(),
-      creatorRole: existing?.data.creatorRole ?? input.creatorRole,
-      subjectUserId: input.subjectUserId.trim(),
-      subjectName: input.subjectName.trim(),
-      subjectRole: input.subjectRole,
-      editorUserIds: arrayUnion(input.creatorUserId.trim()),
-      objectives,
-      objectiveStatus: objectives.length > 0 ? "set" : "not_set",
-      plans: existing?.data.plans ?? [],
-      planIds: existing?.data.planIds ?? [],
-      updatedAt: serverTimestamp(),
-      createdAt: existing?.data.createdAt ?? serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  return {
-    id: profileId,
-    documentType: "objectivesProfile",
-    tenantId: input.tenantId.trim(),
-    creatorUserId: existing?.data.creatorUserId ?? input.creatorUserId.trim(),
-    creatorName: existing?.data.creatorName ?? input.creatorName.trim(),
-    creatorRole: existing?.data.creatorRole ?? input.creatorRole,
-    subjectUserId: input.subjectUserId.trim(),
-    subjectName: input.subjectName.trim(),
-    subjectRole: input.subjectRole,
-    objectives: mapObjectives(objectives),
-    objectiveStatus: objectives.length > 0 ? "set" : "not_set",
-  };
+  await httpsCallable(functions, "updateMemberDevelopmentPlan")({ ...input, action: "objectives", aggregateId: profileId });
+  const saved = await getAggregateDocumentById(profileId);
+  if (!saved) throw new Error("The saved development objectives could not be loaded.");
+  return mapObjectivesProfile(profileId, saved.data);
 }
 
 export async function saveDevelopmentPlanObjectives(args: {
@@ -773,21 +650,9 @@ export async function saveDevelopmentPlanObjectives(args: {
   planId: string;
   objectives: DevelopmentObjectiveRecord[];
 }): Promise<void> {
-  const normalizedObjectives = normalizeObjectives(args.objectives);
-  const aggregate = await getAggregateDocumentById(args.aggregateId);
-  if (!aggregate) {
-    throw new Error("Development plan bundle not found.");
-  }
-
-  await setDoc(
-    doc(db, COLLECTION, aggregate.id),
-    {
-      objectives: normalizedObjectives,
-      objectiveStatus: normalizedObjectives.length > 0 ? "set" : "not_set",
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await httpsCallable(functions, "updateMemberDevelopmentPlan")({
+    action: "objectives", aggregateId: args.aggregateId, objectives: normalizeObjectives(args.objectives),
+  });
 }
 
 export async function listDevelopmentRecommendations(args: {
@@ -923,62 +788,9 @@ export async function syncDevelopmentPlanItemAssignmentStatus(args: {
     return;
   }
 
-  const aggregate = await getAggregateDocumentById(getAggregateDocId(tenantId, subjectUserId));
-  if (!aggregate) {
-    return;
-  }
-
-  const now = Timestamp.now();
-  let didChange = false;
-  const plans = Array.isArray(aggregate.data.plans) ? aggregate.data.plans : [];
-  const nextPlans = plans.map((plan) => {
-    const rawItems = Array.isArray(plan.items) ? (plan.items as Record<string, unknown>[]) : [];
-    let planChanged = false;
-
-    const nextRawItems = rawItems.map((item) => {
-      if (toStringValue(item.assignmentId) !== assignmentId) {
-        return item;
-      }
-
-      planChanged = true;
-      didChange = true;
-      return {
-        ...item,
-        assignmentStatus: args.assignmentStatus,
-      };
-    });
-
-    if (!planChanged) {
-      return plan;
-    }
-
-    const normalizedItems = mapPlanFromAggregate(aggregate.id, {
-      ...plan,
-      items: nextRawItems,
-      summary: undefined,
-    }).items;
-
-    return {
-      ...plan,
-      items: serializePlanItems(normalizedItems),
-      summary: computeSummary(normalizedItems),
-      status: computePlanStatus(normalizedItems),
-      updatedAt: now,
-    };
+  await httpsCallable(functions, "updateMemberDevelopmentPlan")({
+    action: "sync", tenantId, subjectUserId, assignmentId,
   });
-
-  if (!didChange) {
-    return;
-  }
-
-  await setDoc(
-    doc(db, COLLECTION, aggregate.id),
-    {
-      plans: nextPlans,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
 }
 
 export async function finalizeDevelopmentPlan(args: {

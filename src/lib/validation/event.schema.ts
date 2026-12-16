@@ -279,6 +279,9 @@ export function validateEventForm(
   if (values.published && values.visibility === "public" && !options?.isSuperAdmin && !values.listingPackageId.trim()) {
     errors.listingPackageId = "Select a listing package to make this event visible in the public catalogue.";
   }
+  if (values.published && values.visibility === "private" && values.promoted) {
+    errors.form = "Private events cannot be promoted.";
+  }
 
   // Archived/cancelled events cannot be published
   if (values.published) {

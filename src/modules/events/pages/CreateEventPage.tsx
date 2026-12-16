@@ -14,6 +14,7 @@ import {
 } from "@/lib/validation/event.schema";
 import {
   buildEventId,
+  getEvent,
   saveEvent,
   uploadEventThumbnail,
   validateEventThumbnailFile,
@@ -34,6 +35,8 @@ import type { CategoryRecord, SubCategoryRecord } from "@/types/category";
 import type { CompetencyLevelOption } from "@/types/competency";
 import styles from "@/modules/admin/SuperAdminPortal.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import { eventToCreatorForm } from "@/modules/resources/catalog-edit";
+import { canEditCreatorRecord } from "@/lib/content/creator-ownership";
 
 type Props = {
   config: TenantConfig;
@@ -51,6 +54,7 @@ export default function CreateEventPage({ config }: Props) {
   const basePath = `/${tenantId}`;
 
   const [userRole, setUserRole] = useState<UserRole | null>(null);
+  const [editUnavailable, setEditUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -77,15 +81,38 @@ export default function CreateEventPage({ config }: Props) {
       router.replace(basePath);
       return;
     }
-    setUserRole(storedRoleRaw);
-
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+    let active = true;
+    let loadedUserId = "";
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
+        loadedUserId = "";
+        setUserRole(null);
         router.replace(basePath);
+        return;
       }
+      if (loadedUserId === firebaseUser.uid) return;
+      loadedUserId = firebaseUser.uid;
+      setUserRole(null);
+      setEditUnavailable(false);
+      const editId = new URLSearchParams(window.location.search).get("edit")?.trim();
+      if (editId) {
+        try {
+          const record = await getEvent(editId);
+          if (!active || loadedUserId !== firebaseUser.uid) return;
+          if (!record || !canEditCreatorRecord(record, tenantId, firebaseUser.uid, storedRoleRaw)) {
+            setEditUnavailable(true);
+          } else {
+            setFormValues(eventToCreatorForm(record));
+          }
+        } catch {
+          if (!active || loadedUserId !== firebaseUser.uid) return;
+          setEditUnavailable(true);
+        }
+      }
+      if (active && loadedUserId === firebaseUser.uid) setUserRole(storedRoleRaw);
     });
-    return () => unsubscribe();
-  }, [basePath, router]);
+    return () => { active = false; unsubscribe(); };
+  }, [basePath, router, tenantId]);
 
   useEffect(() => {
     async function loadPackages(): Promise<void> {
@@ -190,14 +217,15 @@ export default function CreateEventPage({ config }: Props) {
         return;
       }
 
-      const creditError = await validatePromotionCredits(formValues);
+      const isExisting = Boolean(formValues.id);
+      const creditError = isExisting ? null : await validatePromotionCredits(formValues);
       if (creditError) {
         setFormErrors((prev) => ({ ...prev, promotionPackageId: creditError }));
         setFormValues((prev) => ({ ...prev, promoted: false, promotionStatus: "none" }));
         return;
       }
 
-      const nextId = buildEventId();
+      const nextId = formValues.id || buildEventId();
       let nextThumbnailUrl = formValues.thumbnailUrl || "";
       let nextThumbnailPath = formValues.thumbnailPath || "";
 
@@ -216,9 +244,9 @@ export default function CreateEventPage({ config }: Props) {
       const payload = normalizeEventForm(nextFormValues, mode, isSuperAdmin);
       const categoryName = categoryOptionsForTenant.find((item) => item.id === payload.categoryId)?.name ?? null;
       const subCategoryName = subCategoryOptionsForTenant.find((item) => item.id === payload.subCategoryId)?.name ?? null;
-      await saveEvent({ ...payload, categoryName, subCategoryName }, mode, false);
+      await saveEvent({ ...payload, categoryName, subCategoryName }, mode, isExisting);
 
-      if (payload.promotionStatus === "requested" && nextId) {
+      if (!isExisting && payload.promotionStatus === "requested" && nextId) {
         const operatorId = auth.currentUser?.uid ?? "system";
         try {
           await chargePromotionRequestOnSubmission({ resourceType: "event", resourceId: nextId, operatorId });
@@ -228,8 +256,10 @@ export default function CreateEventPage({ config }: Props) {
         }
       }
 
-      const publicationStatus = formValues.published ? " and submitted for listing approval" : " as draft";
-      setMessage(`Event created${publicationStatus}.`);
+      const publicationStatus = formValues.published
+        ? (formValues.visibility === "private" ? " and published privately" : " and submitted for listing approval")
+        : " as draft";
+      setMessage(isExisting ? "Event updated." : `Event created${publicationStatus}.`);
       setTimeout(() => router.push(`${basePath}/manage-resources`), 1500);
     } catch (submitError) {
       console.error(submitError);
@@ -261,19 +291,21 @@ export default function CreateEventPage({ config }: Props) {
       <TenantViewAllHeader config={config} currentPage="events" onSignInRegister={() => undefined} />
       <div style={{ maxWidth: 900, margin: "0 auto", padding: "2rem 1rem" }}>
         <div className={styles.card}>
-          <h2>Create Event</h2>
+          <h2>{formValues.id ? "Edit Event" : "Create Event"}</h2>
           <p className={styles.subtitle}>
             Events you create will be available within your workspace scope. They will appear in the wider catalogue only after a listing package is selected and approved.
           </p>
+          {formValues.id ? <p className={styles.subtitle}>Pricing, visibility and placement are locked during editing.</p> : null}
           {error ? <p className={styles.error}>{error}</p> : null}
           {message ? <p className={styles.info}>{message}</p> : null}
-          <EventForm
+          {editUnavailable ? <p className={styles.error}>This event is unavailable for editing in this studio.</p> : <EventForm
             tenants={[{ id: tenantId, tenantId, tenantName: config.name, status: "active" }]}
             value={formValues}
             errors={formErrors}
             busy={busy}
             uploadBusy={uploadBusy}
-            editing={false}
+            editing={Boolean(formValues.id)}
+            lockPlacement={Boolean(formValues.id)}
             thumbnailName={selectedThumbnail?.name ?? null}
             promotionPackages={promotionPackages}
             promotionPackagesLoading={promotionPackagesLoading}
@@ -288,7 +320,7 @@ export default function CreateEventPage({ config }: Props) {
             onRemoveThumbnail={removeCurrentThumbnail}
             onCancel={() => router.push(`${basePath}/manage-resources`)}
             onSave={() => void submit()}
-          />
+          />}
         </div>
       </div>
     </div>

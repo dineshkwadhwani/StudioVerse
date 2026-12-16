@@ -347,8 +347,8 @@ export default function AssignActivitiesPage({
           context.companyIds = new Set<string>();
           context.professionalIds = toIdCandidates([effectiveUserId]);
         } else {
-          const userRecord = await getUserById(effectiveUserId);
-          if (!userRecord) {
+          const userRecord = await getUserById(effectiveUserId, tenantId);
+          if (!userRecord || userRecord.userType !== resolvedRole) {
             throw new Error("Unable to resolve your profile.");
           }
 

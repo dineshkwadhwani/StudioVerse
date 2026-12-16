@@ -17,6 +17,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import styles from "./ManageProgramsPage.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import { creatorEditHref } from "@/modules/resources/catalog-edit";
 
 type Props = {
   config: TenantConfig;
@@ -291,7 +292,7 @@ export default function ManageProgramsPage({ config, showHeader = true, searchQu
                             <button
                               type="button"
                               className={styles.primaryButton}
-                              onClick={() => router.push("/admin")}
+                              onClick={() => router.push(creatorEditHref(tenantId, "program", item.id))}
                             >
                               Edit
                             </button>

@@ -9,8 +9,12 @@ import {
 } from "./programSchemas";
 import {
   assertContentManager,
+  assertContentOwner,
+  assertNewContentPlacement,
   businessValidationError,
-  promotionChanges,
+  nextContentVersion,
+  preserveContentPlacement,
+  scopeCreatorInput,
   writeAuditLog,
   zodValidationError,
 } from "./shared";
@@ -35,22 +39,24 @@ function parseProgram(data: Record<string, unknown>): ProgramWriteInput {
 
 export const createProgram: FnHandler = async (data, caller) => {
   assertContentManager(caller, "Programs");
-  const input = parseProgram(data);
+  const input = scopeCreatorInput(caller, parseProgram(data));
+  assertNewContentPlacement(caller, input);
 
   const businessIssues = validateProgramBusinessRules(input);
   if (businessIssues.length > 0) throw businessValidationError("Program", businessIssues);
 
   const ref = doc({}, "programs", input.id || undefined);
-  if ((await adminDb.getDoc(ref)).exists()) {
-    throw new FnError("already-exists", "Program already exists.");
-  }
-
-  await adminDb.setDoc(ref, {
-    ...toFirestoreProgramData(input),
-    createdBy: caller.uid,
-    updatedBy: caller.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  await adminDb.runTransaction({}, async (tx) => {
+    if ((await tx.get(ref)).exists()) {
+      throw new FnError("already-exists", "Program already exists.");
+    }
+    tx.set(ref, {
+      ...toFirestoreProgramData(input),
+      createdBy: caller.uid,
+      updatedBy: caller.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   });
 
   await writeAuditLog({
@@ -74,7 +80,7 @@ export const createProgram: FnHandler = async (data, caller) => {
 
 export const updateProgram: FnHandler = async (data, caller) => {
   assertContentManager(caller, "Programs");
-  const input = parseProgram(data);
+  const input = scopeCreatorInput(caller, parseProgram(data));
 
   if (!input.id) {
     throw new FnError("invalid-argument", "Program id is required for updates.");
@@ -84,34 +90,27 @@ export const updateProgram: FnHandler = async (data, caller) => {
   if (businessIssues.length > 0) throw businessValidationError("Program", businessIssues);
 
   const ref = doc({}, "programs", input.id);
-  const existingSnap = await adminDb.getDoc(ref);
-  if (!existingSnap.exists()) {
-    throw new FnError("not-found", "Program not found.");
-  }
-
-  const existing = existingSnap.data() ?? {};
-  assertImmutableFields(existing, input);
-
-  await adminDb.setDoc(
-    ref,
-    { ...toFirestoreProgramData(input), updatedBy: caller.uid, updatedAt: serverTimestamp() },
-    { merge: true },
-  );
+  await adminDb.runTransaction({}, async (tx) => {
+    const existingSnap = await tx.get(ref);
+    if (!existingSnap.exists()) throw new FnError("not-found", "Program not found.");
+    const existing = existingSnap.data() ?? {};
+    assertContentOwner(caller, existing, input.tenantId);
+    assertImmutableFields(existing, input);
+    const payload = preserveContentPlacement(caller, existing, input, toFirestoreProgramData(input));
+    const effective = { ...input, status: payload.status ?? existing.status, publicationState: payload.publicationState ?? existing.publicationState } as ProgramWriteInput;
+    const effectiveIssues = validateProgramBusinessRules(effective);
+    if (effectiveIssues.length > 0) throw businessValidationError("Program", effectiveIssues);
+    tx.set(ref, { ...payload, updatedBy: caller.uid, updatedAt: nextContentVersion(existing.updatedAt) }, { merge: true });
+  });
 
   await writeAuditLog({
     actorId: caller.uid,
-    actionType: input.status === "published" ? "program.updated_or_published" : "program.updated",
+    actionType: "program.updated",
     targetCollection: "programs",
     targetId: input.id,
     tenantId: input.tenantId,
     metadata: {
-      promoted: input.promoted,
-      promotionPackageId: input.promotionPackageId,
-      promotionStatus: input.promotionStatus,
       visibility: input.visibility,
-      publicationState: input.publicationState,
-      status: input.status,
-      ...promotionChanges(existing, input, true),
     },
   });
 

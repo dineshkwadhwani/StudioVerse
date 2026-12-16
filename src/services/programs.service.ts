@@ -39,6 +39,7 @@ function sanitizePayload(input: ProgramWriteInput): Record<string, unknown> {
     categoryName: nullToUndef(input.categoryName),
     subCategoryId: nullToUndef(input.subCategoryId),
     subCategoryName: nullToUndef(input.subCategoryName),
+    topicIds: input.topicIds,
     shortDescription: input.shortDescription,
     longDescription: input.longDescription,
     language: input.language,

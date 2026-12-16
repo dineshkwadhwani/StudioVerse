@@ -17,9 +17,11 @@ import { listCategories, listSubCategories, listTopics } from "@/services/catego
 import { listLanguages } from "@/services/languages.service";
 import { saveAssessmentDefinition } from "@/services/assessments.service";
 import {
+  approveAssessmentPromotionRequest,
   chargePromotionRequestOnSubmission,
   denyAssessmentPromotionRequest,
 } from "@/services/programPromotionRequests.service";
+import { approveListingRequest } from "@/services/listingRequests.service";
 import {
   DEFAULT_REPORT_STYLE,
   REPORT_STYLE_LABELS,
@@ -149,7 +151,7 @@ const EMPTY_FORM: AssessmentFormValues = {
   status: "draft",
   publicationState: "unpublished",
   visibility: "public",
-  ownershipScope: "tenant",
+  ownershipScope: "platform",
   ownerEntityId: "",
   promoted: false,
   promotionPackageId: "",
@@ -718,13 +720,15 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
       const listingStatus = hasPublishIntent && hasListingPackage
         ? (isSuperAdmin ? "approved" : "requested")
         : "none";
+      const approveListing = !isExisting && isSuperAdmin && listingStatus === "approved";
+      const approvePromotion = !isExisting && isSuperAdmin && promotionStatus === "promoted";
 
       const newQuestions = isExisting
         ? generatedQuestions.slice(existingQuestionCount)
         : generatedQuestions;
 
       await saveAssessmentDefinition({
-        id: isExisting ? assessmentId : undefined,
+        id: assessmentId,
         tenantId: formValues.tenantId,
         tenantIds: formValues.tenantIds,
         competencyLevel: Number(formValues.competencyLevel || "1"),
@@ -748,13 +752,13 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
         questionsPerAttempt: parseInt(formValues.questionsPerAttempt, 10) || generatedQuestions.length,
         analysisPrompt: formValues.analysisPrompt.trim(),
         questionGenerationPrompt: formValues.questionGenerationPrompt.trim(),
-        status: normalizedStatus,
-        promoted: promotionStatus === "promoted",
+        status: approveListing ? "draft" : normalizedStatus,
+        promoted: promotionStatus === "promoted" && !approvePromotion,
         promotionPackageId: promotionStatus === "none" ? null : formValues.promotionPackageId.trim(),
-        promotionStatus,
+        promotionStatus: approvePromotion ? "requested" : promotionStatus,
         listingPackageId: listingStatus === "none" ? null : formValues.listingPackageId.trim(),
-        listingStatus,
-        publicationState,
+        listingStatus: approveListing ? "requested" : listingStatus,
+        publicationState: approveListing ? "pending_publication_review" : publicationState,
         visibility: formValues.visibility,
         ownershipScope: formValues.ownershipScope,
         ownerEntityId: formValues.ownerEntityId.trim(),
@@ -762,6 +766,18 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
         existingQuestionCount,
         topicIds: formValues.topicIds ?? [],
       }, isExisting);
+
+      if (approveListing || approvePromotion) {
+        setFormValues((previous) => ({ ...previous, id: assessmentId }));
+        setExistingQuestionCount(generatedQuestions.length);
+        const operatorId = auth.currentUser?.uid ?? "";
+        try {
+          if (approveListing) await approveListingRequest({ resourceType: "assessment", id: assessmentId, operatorId });
+          if (approvePromotion) await approveAssessmentPromotionRequest({ assessmentId, operatorId });
+        } catch {
+          throw new Error("Assessment was saved, but placement approval failed. Use the approval queue to retry.");
+        }
+      }
 
       if (promotionStatus === "requested") {
         const operatorId = auth.currentUser?.uid ?? "system";

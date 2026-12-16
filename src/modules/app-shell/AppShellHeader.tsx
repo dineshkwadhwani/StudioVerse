@@ -11,6 +11,7 @@ import type { TenantConfig } from "@/types/tenant";
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import { bootstrapSession, storeSessionProfile } from "@/services/auth.service";
 
 type Props = {
   tenantConfig: TenantConfig;
@@ -93,18 +94,10 @@ export function useAuthedSession(args: { tenantConfig: TenantConfig }): {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const storedRoleRaw = sessionStorage.getItem("cs_role");
-    const storedName = sessionStorage.getItem("cs_name");
-
-    if (!isStudioUserRole(storedRoleRaw)) {
-      router.replace(basePath);
-      return;
-    }
-
-    const role: StudioUserRole = storedRoleRaw;
-    const fallbackName = storedName ?? "User";
-
+    let active = true;
+    let sequence = 0;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      const currentSequence = ++sequence;
       if (!firebaseUser) {
         router.replace(basePath);
         return;
@@ -112,38 +105,45 @@ export function useAuthedSession(args: { tenantConfig: TenantConfig }): {
       setLoading(true);
       setError("");
       try {
+        const result = await bootstrapSession(tenantId, false);
+        if (!active || currentSequence !== sequence) return;
+        if (result.status !== "ok" || result.profile.id !== firebaseUser.uid || !isStudioUserRole(result.profile.role)) {
+          router.replace(basePath);
+          return;
+        }
+        const membershipProfile = result.profile;
+        const role = membershipProfile.role as StudioUserRole;
+        storeSessionProfile(membershipProfile);
         const { getUserProfile } = await import("@/services/profile.service");
-        const storedProfileId = sessionStorage.getItem("cs_profile_id");
-        const storedPhone = sessionStorage.getItem("cs_phone");
         const profile = await getUserProfile({
           userId: firebaseUser.uid,
           tenantId,
-          phoneE164: storedPhone ?? undefined,
-          profileId: storedProfileId ?? undefined,
+          phoneE164: membershipProfile.phone || undefined,
+          profileId: membershipProfile.id,
         });
         if (!profile) throw new Error("Unable to resolve your profile.");
-
-        const userDocId = sessionStorage.getItem("cs_uid") ?? firebaseUser.uid;
-        const { getUserById } = await import("@/services/manage-users.service");
-        const userRecord = await getUserById(userDocId).catch(() => null);
+        if (!active || currentSequence !== sequence) return;
 
         setSession({
           uid: firebaseUser.uid,
           profileId: profile.id,
           role,
-          name: profile.fullName || fallbackName,
+          name: profile.fullName || membershipProfile.name,
           email: profile.email || firebaseUser.email || "",
-          associatedCompanyId: userRecord?.associatedCompanyId ?? undefined,
-          associatedProfessionalId: userRecord?.associatedProfessionalId ?? undefined,
+          associatedCompanyId: membershipProfile.associatedCompanyId,
+          associatedProfessionalId: membershipProfile.associatedProfessionalId,
         });
       } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : "Failed to load profile.");
+        if (active && currentSequence === sequence) setError(loadError instanceof Error ? loadError.message : "Failed to load profile.");
       } finally {
-        setLoading(false);
+        if (active && currentSequence === sequence) setLoading(false);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [basePath, router, tenantId]);
 
   return { session, loading, error };

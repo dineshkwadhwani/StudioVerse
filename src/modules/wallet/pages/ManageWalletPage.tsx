@@ -140,9 +140,9 @@ export default function ManageWalletPage({ tenantConfig }: ManageWalletPageProps
         setContextUserIds(userIds);
         setUserId(firebaseUser.uid);
 
-        const resolvedUser = await getUserById(profile?.userId || firebaseUser.uid);
-        const isCompanyUser = profile?.userType === "company";
-        const isIndependentCoach = profile?.userType === "professional" && !resolvedUser?.associatedCompanyId;
+        const resolvedUser = await getUserById(firebaseUser.uid, tenantId);
+        const isCompanyUser = resolvedUser?.userType === "company";
+        const isIndependentCoach = resolvedUser?.userType === "professional" && !resolvedUser.associatedCompanyId;
         const allowCashout = Boolean(isCompanyUser || isIndependentCoach);
 
         setCanCashout(allowCashout);

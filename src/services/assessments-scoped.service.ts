@@ -45,8 +45,8 @@ export async function getScopedAssessments(
   }
 
   // For company and professional, need to fetch user details
-  const userRecord = await getUserById(context.userId);
-  if (!userRecord) {
+  const userRecord = await getUserById(context.userId, context.tenantId);
+  if (!userRecord || userRecord.userType !== context.role) {
     return [];
   }
 
@@ -95,18 +95,10 @@ export async function getScopedAssessments(
  * Check if a user owns/can edit a specific assessment
  */
 export function canUserEditAssessment(
-  assessment: AssessmentRecord,
+  _assessment: AssessmentRecord,
   context: UserScopeContext
 ): boolean {
-  if (context.role === "superadmin") {
-    return true;
-  }
-
-  if (assessment.createdBy === context.userId) {
-    return true;
-  }
-
-  return false;
+  return context.role === "superadmin";
 }
 
 /**
@@ -117,5 +109,5 @@ export function canUserTryOrAssignAssessment(
   context: UserScopeContext
 ): boolean {
   // Users who don't own can try/assign
-  return !canUserEditAssessment(assessment, context);
+  return assessment.createdBy !== context.userId && !canUserEditAssessment(assessment, context);
 }

@@ -23,6 +23,7 @@ import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css"
 import styles from "./ManageUsersPage.module.css";
 import { pluralize } from "@/lib/pluralize";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import { managedUserFeedback } from "@/modules/users/utils/managed-user-feedback";
 
 type UserRole = "company" | "professional" | "individual" | "superadmin";
 
@@ -76,6 +77,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [warning, setWarning] = useState("");
 
   const [creator, setCreator] = useState<CreatorProfile | null>(null);
   const [users, setUsers] = useState<ManagedUserRecord[]>([]);
@@ -135,20 +137,21 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
           throw new Error("Unable to resolve your profile.");
         }
 
-        const creatorDoc = await getUserById(profile.userId);
+        const creatorDoc = await getUserById(firebaseUser.uid, tenantId);
+        if (!creatorDoc) throw new Error("Unable to resolve your studio membership.");
         const creatorProfile: CreatorProfile = {
-          id: creatorDoc?.id ?? profile.id,
-          userId: profile.userId,
-          role: profile.userType,
-          tenantId: profile.tenantId,
+          id: creatorDoc.id,
+          userId: creatorDoc.userId,
+          role: creatorDoc.userType,
+          tenantId,
           fullName: profile.fullName,
-          companyName: creatorDoc?.companyName || profile.companyName,
-          associatedCompanyId: creatorDoc?.associatedCompanyId,
+          companyName: creatorDoc.companyName,
+          associatedCompanyId: creatorDoc.associatedCompanyId,
         };
 
         setCreator(creatorProfile);
 
-        if (profile.userType === "company") {
+        if (creatorDoc.userType === "company") {
           setTargetUserType("professional");
         }
 
@@ -182,6 +185,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
 
     if (currentCreator.role === "professional") {
       const managed = await listManagedUsersForProfessional({
+        tenantId: currentCreator.tenantId,
         professionalId: currentCreator.id,
       });
       setUsers(managed);
@@ -256,6 +260,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
   async function handleSearchByPhone() {
     setError("");
     setSuccess("");
+    setWarning("");
 
     const normalizedPhone = normalizePhone(phoneE164);
     if (!normalizedPhone) {
@@ -266,6 +271,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     setSearchingPhone(true);
     try {
       const result = await lookupScopedIndividualByPhone({
+        tenantId,
         targetUserType,
         phoneE164: normalizedPhone,
         coachProfessionalId: showCoachDropdown ? coachProfessionalId || undefined : undefined,
@@ -308,6 +314,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
 
     setError("");
     setSuccess("");
+    setWarning("");
 
     const normalizedFirstName = firstName.trim();
     const normalizedLastName = lastName.trim();
@@ -344,6 +351,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     setSaving(true);
     try {
       const result = await createScopedManagedUser({
+        tenantId,
         targetUserType,
         firstName: normalizedFirstName,
         lastName: normalizedLastName,
@@ -360,13 +368,15 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
       setPhoneLookupState("idle");
       setPhoneLookupMessage("");
       const roleLabel = getRoleDisplayLabel(targetUserType, tenantConfig);
-      if (result.operation === "associated") {
-        setSuccess(`Existing ${roleLabel} found by phone and associated successfully.`);
-      } else {
-        setSuccess(`${roleLabel} created successfully.`);
-      }
+      const feedback = managedUserFeedback(result, roleLabel);
+      setSuccess(feedback.success);
+      setWarning(feedback.warning);
 
-      await loadManagedUsers(creator);
+      try {
+        await loadManagedUsers(creator);
+      } catch {
+        setWarning((current) => `${current ? `${current} ` : ""}The user list could not be refreshed.`);
+      }
     } catch (createError) {
       const message = createError instanceof Error ? createError.message : "Failed to create user.";
       setError(message);
@@ -493,6 +503,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
 
             {error ? <p className={styles.error}>{error}</p> : null}
             {success ? <p className={styles.success}>{success}</p> : null}
+            {warning ? <p className={styles.warning} role="status">{warning}</p> : null}
           </section>
 
           <section className={styles.card}>

@@ -37,6 +37,7 @@ type EventFormProps = {
   busy: boolean;
   uploadBusy: boolean;
   editing: boolean;
+  lockPlacement?: boolean;
   thumbnailName: string | null;
   promotionPackages: PromotionPackageRecord[];
   promotionPackagesLoading: boolean;
@@ -62,6 +63,7 @@ export default function EventForm({
   busy,
   uploadBusy,
   editing,
+  lockPlacement = false,
   thumbnailName,
   promotionPackages,
   promotionPackagesLoading,
@@ -285,7 +287,7 @@ export default function EventForm({
               className={styles.select}
               value={value.visibility}
               onChange={(e) => onChange("visibility", e.target.value as EventFormValues["visibility"])}
-              disabled={busy}
+              disabled={busy || lockPlacement}
             >
               <option value="public">{EVENT_VISIBILITY_LABELS.public}</option>
               <option value="private">{EVENT_VISIBILITY_LABELS.private}</option>
@@ -556,7 +558,7 @@ export default function EventForm({
                   value={value.creditsRequired}
                   onChange={(e) => onChange("creditsRequired", e.target.value)}
                   inputMode="numeric"
-                  disabled={busy}
+                  disabled={busy || lockPlacement}
                 />
                 {errors.creditsRequired ? <p className={styles.error}>{errors.creditsRequired}</p> : null}
               </div>
@@ -570,7 +572,7 @@ export default function EventForm({
                   value={value.cost}
                   onChange={(e) => onChange("cost", e.target.value)}
                   inputMode="decimal"
-                  disabled={busy}
+                  disabled={busy || lockPlacement}
                 />
                 {errors.cost ? <p className={styles.error}>{errors.cost}</p> : null}
               </div>
@@ -595,7 +597,7 @@ export default function EventForm({
                       onChange("listingStatus", "none");
                     }
                   }}
-                  disabled={busy}
+                  disabled={busy || (lockPlacement && (value.visibility === "public" || value.listingStatus !== "none"))}
                 />
                 Publish now
               </label>
@@ -603,7 +605,7 @@ export default function EventForm({
               {value.listingStatus === "requested" ? <span className={styles.statusBadge}>Under Review</span> : null}
             </div>
 
-            {value.published ? (
+            {value.published && value.visibility === "public" ? (
               <>
                 <label className={styles.label} htmlFor="event-listing-package">
                   Listing Package
@@ -613,7 +615,7 @@ export default function EventForm({
                   className={`${styles.select} ${errors.listingPackageId ? styles.inputError : ""}`}
                   value={value.listingPackageId}
                   onChange={(e) => onChange("listingPackageId", e.target.value)}
-                  disabled={busy || listingPackagesLoading || !value.tenantId}
+                  disabled={busy || lockPlacement || listingPackagesLoading || !value.tenantId}
                 >
                   <option value="">
                     {value.tenantId ? "Select listing package" : "Select tenant first"}
@@ -627,12 +629,14 @@ export default function EventForm({
                 {errors.listingPackageId ? <p className={styles.error}>{errors.listingPackageId}</p> : null}
                 {!listingPackagesLoading && value.tenantId && listingPackages.length === 0 ? (
                   <p className={styles.subtitle}>No active Event listing packages found for this tenant.</p>
+                ) : value.published ? (
+                  <p className={styles.subtitle}>This event stays private to your workspace and does not need a listing package.</p>
                 ) : null}
               </>
             ) : null}
           </fieldset>
 
-          <fieldset style={{ border: "1px solid #c6dcea", borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
+          <fieldset disabled={lockPlacement} style={{ border: "1px solid #c6dcea", borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
             <legend style={{ fontWeight: 700, padding: "0 6px" }}>Promotion</legend>
 
             <div className={styles.actions} style={{ alignItems: "center", marginBottom: 12 }}>

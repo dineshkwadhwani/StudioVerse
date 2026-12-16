@@ -24,7 +24,7 @@ function mapInvitation(id: string, data: Record<string, unknown>): InvitationRec
     invitationId: id,
     tenantId: String(data.tenantId ?? ""),
     userType: (data.userType as InvitationRecord["userType"]) ?? "individual",
-    role: (data.role as InvitationRecord["role"]) ?? "individual",
+    role: (data.role as InvitationRecord["role"]) ?? (data.userType as InvitationRecord["role"]) ?? "individual",
     firstName: String(data.firstName ?? ""),
     lastName: String(data.lastName ?? ""),
     fullName: String(data.fullName ?? ""),
@@ -49,6 +49,8 @@ export async function createInvitation(input: InvitationCreateInput): Promise<In
   const invitationsRef = collection(db, INVITATIONS_COLLECTION);
   const docRef = await addDoc(invitationsRef, {
     ...input,
+    tenantId: input.tenantId.trim(),
+    email: input.email.trim().toLowerCase(),
     status: "pending" as InvitationStatus,
     claimedUid: null,
     claimedUserId: null,
@@ -95,7 +97,7 @@ export async function findInvitationByEmailOrPhone(args: {
     const q = query(
       collection(db, INVITATIONS_COLLECTION),
       where("tenantId", "==", args.tenantId),
-      where("email", "==", args.email.toLowerCase()),
+      where("email", "==", args.email.trim().toLowerCase()),
       where("status", "==", "pending"),
       limit(1)
     );

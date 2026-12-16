@@ -2,6 +2,7 @@ import "server-only";
 import { adminDb } from "@/server/db";
 import { collection, doc, limit, query, serverTimestamp, where } from "@/lib/db/firestore";
 import { FnError, str, type FnHandler } from "@/server/functions/types";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
 import { isUserAssociated, resolveActor } from "./helpers";
 
 const TEMPLATE_KEYS = ["coach_company_t1", "coach_company_t2", "individual_t1"] as const;
@@ -33,24 +34,24 @@ export const sendIntroMessage: FnHandler = async (data, caller): Promise<SendInt
     throw new FnError("invalid-argument", "Cannot send a message to yourself.");
   }
 
-  const actor = await resolveActor(caller.uid);
-  if (actor.tenantId !== tenantId) {
+  if (caller.profile?.tenantId !== tenantId) {
     throw new FnError("permission-denied", "Tenant mismatch.");
   }
+  const actor = await resolveActor(caller.uid, tenantId);
 
-  const receiverSnap = await adminDb.getDoc(doc({}, "users", receiverUserId));
+  const [receiverSnap, receiverMembership] = await Promise.all([
+    adminDb.getDoc(doc({}, "users", receiverUserId)),
+    getActiveTenantMembership(receiverUserId, tenantId),
+  ]);
   if (!receiverSnap.exists()) throw new FnError("not-found", "Receiver not found.");
   const receiverData = receiverSnap.data() as Record<string, unknown>;
-  if (String(receiverData.tenantId ?? "") !== tenantId) {
+  if (!receiverMembership) {
     throw new FnError("failed-precondition", "Receiver tenant mismatch.");
   }
-  const receiverUserType = String(receiverData.userType ?? "");
-  if (receiverUserType !== "company" && receiverUserType !== "professional" && receiverUserType !== "individual") {
-    throw new FnError("failed-precondition", "Receiver type is not eligible.");
-  }
+  const receiverUserType = receiverMembership.userType;
 
   // Association rule for senders that are Coach/Company.
-  if (actor.userType !== "individual" && isUserAssociated(receiverData)) {
+  if (actor.userType !== "individual" && isUserAssociated(receiverMembership)) {
     throw new FnError("permission-denied", "Receiver is associated with another coach or company.");
   }
 

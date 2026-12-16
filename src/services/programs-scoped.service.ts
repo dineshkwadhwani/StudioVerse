@@ -6,6 +6,7 @@
 import { listPrograms } from "@/services/programs.service";
 import { getUserById, listManagedUsersForCompany } from "@/services/manage-users.service";
 import type { ProgramRecord } from "@/types/program";
+import { canEditCreatorRecord } from "@/lib/content/creator-ownership";
 
 export type UserScopeContext = {
   userId: string;
@@ -42,8 +43,8 @@ export async function getScopedPrograms(
   }
 
   // For company and professional, need to fetch user details
-  const userRecord = await getUserById(context.userId);
-  if (!userRecord) {
+  const userRecord = await getUserById(context.userId, context.tenantId);
+  if (!userRecord || userRecord.userType !== context.role) {
     return [];
   }
 
@@ -109,11 +110,7 @@ export function canUserEditProgram(
     return true;
   }
 
-  if (program.createdBy === context.userId) {
-    return true;
-  }
-
-  return false;
+  return canEditCreatorRecord(program, context.tenantId, context.userId, context.role);
 }
 
 /**
@@ -124,5 +121,5 @@ export function canUserTryOrAssignProgram(
   context: UserScopeContext
 ): boolean {
   // Users who don't own can try/assign
-  return !canUserEditProgram(program, context);
+  return program.createdBy !== context.userId && !canUserEditProgram(program, context);
 }

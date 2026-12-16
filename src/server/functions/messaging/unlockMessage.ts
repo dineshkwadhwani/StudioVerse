@@ -20,7 +20,9 @@ export const unlockMessage: FnHandler = async (data, caller): Promise<UnlockMess
   const messageId = str(data.messageId);
   if (!messageId) throw new FnError("invalid-argument", "messageId is required.");
 
-  const actor = await resolveActor(caller.uid);
+  const studioId = caller.profile?.tenantId;
+  if (!studioId) throw new FnError("permission-denied", "A studio membership is required.");
+  const actor = await resolveActor(caller.uid, studioId);
 
   const messageRef = doc({}, "messages", messageId);
   const messageSnap = await adminDb.getDoc(messageRef);

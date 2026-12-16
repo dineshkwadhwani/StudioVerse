@@ -415,27 +415,36 @@ export function createDocumentStore(getClient: () => DbClient) {
     return { data: () => ({ count: snapshot.size }) };
   }
 
-  async function writeDoc(ref: DocumentReference, merged: DocumentData): Promise<void> {
+  async function writeDoc(ref: DocumentReference, merged: DocumentData, exists: boolean): Promise<void> {
     const row = docToRow(ref.table, merged, ref.id);
-    const { error } = await getClient().from(ref.table).upsert(row, { onConflict: primaryKey(ref.table) });
+    const table = getClient().from(ref.table);
+    if (exists) {
+      const { data, error } = await table.update(row).eq(primaryKey(ref.table), ref.id)
+        .select(primaryKey(ref.table)).maybeSingle();
+      fail(error, `Writing ${ref.path}`);
+      if (!data) throw new Error(`Writing ${ref.path}: document could not be updated.`);
+      return;
+    }
+    const { error } = await table.insert(row);
     fail(error, `Writing ${ref.path}`);
   }
 
   async function setDoc(ref: DocumentReference, data: DocumentData, options?: { merge?: boolean }): Promise<void> {
-    const existing = options?.merge ? (await getDoc(ref)).data() ?? null : null;
+    const snapshot = await getDoc(ref);
+    const existing = options?.merge ? snapshot.data() ?? null : null;
     const resolved = applyFieldValues(existing, data);
-    await writeDoc(ref, options?.merge ? { ...(existing ?? {}), ...resolved } : resolved);
+    await writeDoc(ref, options?.merge ? { ...(existing ?? {}), ...resolved } : resolved, snapshot.exists());
   }
 
   async function updateDoc(ref: DocumentReference, data: DocumentData): Promise<void> {
     const snapshot = await getDoc(ref);
     if (!snapshot.exists()) throw new Error(`Cannot update ${ref.path}: document does not exist.`);
-    await writeDoc(ref, mergeUpdate({ ...snapshot.data() }, data));
+    await writeDoc(ref, mergeUpdate({ ...snapshot.data() }, data), true);
   }
 
   async function addDoc(source: CollectionReference, data: DocumentData): Promise<DocumentReference> {
     const ref = new DocumentReference(source.table, crypto.randomUUID(), source.path);
-    await writeDoc(ref, applyFieldValues(null, data));
+    await writeDoc(ref, applyFieldValues(null, data), false);
     return ref;
   }
 

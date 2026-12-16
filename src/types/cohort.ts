@@ -39,6 +39,7 @@ export type CohortMemberUser = {
   fullName: string;
   email: string;
   phoneE164: string;
+  isPending?: boolean;
 };
 
 export type NewCohortIndividualInput = {

@@ -1,12 +1,8 @@
 import {
   collection,
-  doc,
   getDocs,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
 } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
@@ -36,36 +32,6 @@ function mapOrder(id: string, data: Record<string, unknown>): CoinOrderRecord {
   };
 }
 
-export async function createCoinOrder(input: {
-  userId: string;
-  userName: string;
-  tenantId: string;
-  userType: WalletUserType;
-  packageId: string;
-  packageName: string;
-  credits: number;
-  priceInr: number;
-}): Promise<string> {
-  const ref = doc(collection(db, COLLECTION));
-  await setDoc(ref, {
-    ...input,
-    status: "pending",
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  return ref.id;
-}
-
-export async function updateCoinOrderStatus(
-  orderId: string,
-  status: CoinOrderStatus
-): Promise<void> {
-  await updateDoc(doc(db, COLLECTION, orderId), {
-    status,
-    updatedAt: serverTimestamp(),
-  });
-}
-
 export async function listAllCoinOrders(): Promise<CoinOrderRecord[]> {
   const snap = await getDocs(
     query(collection(db, COLLECTION), orderBy("createdAt", "desc"))
@@ -73,11 +39,12 @@ export async function listAllCoinOrders(): Promise<CoinOrderRecord[]> {
   return snap.docs.map((d) => mapOrder(d.id, d.data() as Record<string, unknown>));
 }
 
-export async function listCoinOrdersForUser(userId: string): Promise<CoinOrderRecord[]> {
+export async function listCoinOrdersForUser(userId: string, tenantId: string): Promise<CoinOrderRecord[]> {
   const snap = await getDocs(
     query(
       collection(db, COLLECTION),
       where("userId", "==", userId),
+      where("tenantId", "==", tenantId),
       orderBy("createdAt", "desc")
     )
   );

@@ -23,6 +23,7 @@ import { truncateWords, useCarousel, useItemsPerView } from "../hooks/useCarouse
 import LoginRegisterModal from "@/modules/auth/components/LoginRegisterModal";
 import DetailModal, { type DetailItem } from "@/modules/activities/components/DetailModal";
 import { auth, onAuthStateChanged, signOut } from "@/lib/auth/client";
+import { clearStoredSession } from "@/services/auth.service";
 
 const landingSans = Manrope({
   subsets: ["latin"],
@@ -378,32 +379,26 @@ export default function LandingPage({ config }: Props) {
         return;
       }
 
-      const sessionUid = sessionStorage.getItem("cs_uid");
-      const storedName = sessionStorage.getItem("cs_name");
       const storedRole = sessionStorage.getItem("cs_role");
-      const resolvedRole = storedRole === "company" || storedRole === "professional" || storedRole === "individual"
-        ? storedRole
-        : null;
-      const hasActiveSession = Boolean(storedRole || storedName || sessionUid);
-
-      if (!hasActiveSession) {
+      if (sessionStorage.getItem("cs_tenant") !== tenantId ||
+          sessionStorage.getItem("cs_uid") !== firebaseUser.uid ||
+          (storedRole !== "company" && storedRole !== "professional" && storedRole !== "individual")) {
         setIsLoggedIn(false);
         setName("User");
         setRole(null);
         setCurrentUserId(undefined);
         return;
       }
-
       setIsLoggedIn(true);
-      setName(storedName?.trim() || firebaseUser.displayName || "User");
-      setRole(resolvedRole);
+      setName(sessionStorage.getItem("cs_name")?.trim() || "User");
+      setRole(storedRole);
       setCurrentUserId(firebaseUser.uid);
     });
 
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [tenantId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -681,9 +676,7 @@ export default function LandingPage({ config }: Props) {
 
   async function handleSignOut() {
     await signOut(auth);
-    sessionStorage.removeItem("cs_uid");
-    sessionStorage.removeItem("cs_role");
-    sessionStorage.removeItem("cs_name");
+    clearStoredSession();
     setIsMobileMenuOpen(false);
   }
 

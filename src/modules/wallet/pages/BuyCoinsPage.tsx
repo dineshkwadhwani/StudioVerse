@@ -6,14 +6,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { getUserById } from "@/services/manage-users.service";
 import { listActiveCoinPackages } from "@/services/coinPackages.service";
-import { createCoinOrder, updateCoinOrderStatus } from "@/services/coinOrders.service";
-import { assignCoins } from "@/services/wallet.service";
 import type { CoinPackageRecord } from "@/types/coinPackage";
 import type { TenantConfig } from "@/types/tenant";
-import type { WalletUserType } from "@/types/wallet";
 
 import ViewAllHeader from "@/modules/landing/components/ViewAllHeader";
-import LocalCheckoutOverlay from "@/modules/wallet/components/LocalCheckoutOverlay";
 import styles from "./ManageWalletPage.module.css";
 import buyStyles from "./BuyCoinsPage.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
@@ -30,7 +26,6 @@ type RazorpayCreateOrderResponse = {
   amountPaise: number;
   currency: string;
   keyId: string;
-  mode?: "local";
 };
 
 type RazorpayHandlerResponse = {
@@ -52,10 +47,7 @@ declare global {
 }
 
 type UserContext = {
-  uid: string;
-  profileId: string;
   name: string;
-  userType: WalletUserType;
 };
 
 export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
@@ -72,12 +64,7 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
   const [processing, setProcessing] = useState(false);
   const [initError, setInitError] = useState("");
   const paymentHandledRef = useRef(false);
-  const [localCheckout, setLocalCheckout] = useState<{
-    razorpayOrderId: string;
-    amountPaise: number;
-    onSuccess: () => Promise<void>;
-    onFailure: () => Promise<void>;
-  } | null>(null);
+
 
   async function ensureRazorpayLoaded(): Promise<void> {
     if (typeof window !== "undefined" && window.Razorpay) {
@@ -131,21 +118,14 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
         return;
       }
 
-      const storedProfileId = sessionStorage.getItem("cs_profile_id");
-      const storedRole = sessionStorage.getItem("cs_role");
-
       try {
-        const resolvedUserId = storedProfileId ?? firebaseUser.uid;
         const [profile, pkgs] = await Promise.all([
-          getUserById(resolvedUserId),
+          getUserById(firebaseUser.uid, tenantId),
           listActiveCoinPackages(tenantId),
         ]);
 
         setUserCtx({
-          uid: firebaseUser.uid,
-          profileId: profile?.id ?? storedProfileId ?? firebaseUser.uid,
           name: profile?.fullName ?? "User",
-          userType: (profile?.userType ?? storedRole ?? "individual") as WalletUserType,
         });
         setPackages(pkgs);
       } catch {
@@ -174,80 +154,14 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
         throw new Error("You are signed out. Please sign in again.");
       }
 
-      const localOrderId = await createCoinOrder({
-        userId: currentUser.uid,
-        userName: userCtx.name,
-        tenantId,
-        userType: userCtx.userType,
-        packageId: selected.id,
-        packageName: selected.name,
-        credits: selected.credits,
-        priceInr: selected.priceInr,
-      });
-      setOrderId(localOrderId);
-
       const token = await currentUser.getIdToken();
       const createOrder = await postWithAuth<RazorpayCreateOrderResponse>("/api/payments/razorpay/create-order", token, {
-        amountPaise: Math.round(selected.priceInr * 100),
-        receipt: localOrderId,
         tenantId,
-        notes: {
-          internalOrderId: localOrderId,
-          tenantId,
-          packageId: selected.id,
-          userId: currentUser.uid,
-        },
+        packageId: selected.id,
       });
+      const localOrderId = createOrder.orderId;
+      setOrderId(localOrderId);
       paymentHandledRef.current = false;
-
-      if (createOrder.mode === "local") {
-        setLocalCheckout({
-          razorpayOrderId: createOrder.razorpayOrderId,
-          amountPaise: createOrder.amountPaise,
-          onSuccess: async () => {
-            try {
-              const mockPayload = {
-                razorpay_payment_id: `local_pay_${Date.now()}`,
-                razorpay_order_id: createOrder.razorpayOrderId,
-                razorpay_signature: "local_signature_mock",
-              };
-              await postWithAuth<{ ok: boolean }>("/api/payments/razorpay/verify", token, {
-                expectedAmountPaise: createOrder.amountPaise,
-                tenantId,
-                razorpayOrderId: mockPayload.razorpay_order_id,
-                razorpayPaymentId: mockPayload.razorpay_payment_id,
-                razorpaySignature: mockPayload.razorpay_signature,
-              });
-              await updateCoinOrderStatus(localOrderId, "completed");
-              await assignCoins({
-                userId: currentUser.uid,
-                tenantId,
-                userType: userCtx.userType,
-                userName: userCtx.name,
-                coinsToAssign: selected.credits,
-                assignedBy: currentUser.uid,
-              });
-              setFlow("success");
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : "Local payment verification failed.";
-              try { await updateCoinOrderStatus(localOrderId, "failed"); } catch { /* ignore */ }
-              setInitError(msg);
-              setFlow("failed");
-            } finally {
-              setLocalCheckout(null);
-              setProcessing(false);
-            }
-          },
-          onFailure: async () => {
-            try { await updateCoinOrderStatus(localOrderId, "failed"); } catch { /* ignore */ }
-            setInitError("Payment cancelled (local emulator).");
-            setFlow("failed");
-            setLocalCheckout(null);
-            setProcessing(false);
-          },
-        });
-        return;
-      }
 
       await ensureRazorpayLoaded();
       const Razorpay = window.Razorpay;
@@ -276,31 +190,16 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
           paymentHandledRef.current = true;
           try {
             await postWithAuth<{ ok: boolean }>("/api/payments/razorpay/verify", token, {
-              expectedAmountPaise: createOrder.amountPaise,
+              orderId: localOrderId,
               tenantId,
               razorpayOrderId: payload.razorpay_order_id,
               razorpayPaymentId: payload.razorpay_payment_id,
               razorpaySignature: payload.razorpay_signature,
             });
 
-            await updateCoinOrderStatus(localOrderId, "completed");
-            await assignCoins({
-              userId: currentUser.uid,
-              tenantId,
-              userType: userCtx.userType,
-              userName: userCtx.name,
-              coinsToAssign: selected.credits,
-              assignedBy: currentUser.uid,
-            });
-
             setFlow("success");
           } catch (verifyError) {
             const message = verifyError instanceof Error ? verifyError.message : "Payment verification failed.";
-            try {
-              await updateCoinOrderStatus(localOrderId, "failed");
-            } catch {
-              // Ignore status update failure here; surface original payment error.
-            }
             setInitError(message);
             setFlow("failed");
           } finally {
@@ -313,9 +212,9 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
               return;
             }
             try {
-              await updateCoinOrderStatus(localOrderId, "failed");
+              await postWithAuth("/api/payments/razorpay/fail", token, { tenantId, orderId: localOrderId });
             } catch {
-              // Ignore fail-status update errors and still show failed state.
+              // A payment may already be processing; leave its status unchanged.
             }
             setInitError("Checkout closed by user.");
             setFlow("failed");
@@ -339,7 +238,6 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
     setOrderId(null);
     setFlow("browse");
     setInitError("");
-    setLocalCheckout(null);
   }
 
   if (loadingInit) {
@@ -494,16 +392,7 @@ export default function BuyCoinsPage({ tenantConfig }: BuyCoinsPageProps) {
             </div>
           </div>
         </div>
-        {localCheckout && selected ? (
-          <LocalCheckoutOverlay
-            packageName={selected.name}
-            credits={selected.credits}
-            amountPaise={localCheckout.amountPaise}
-            razorpayOrderId={localCheckout.razorpayOrderId}
-            onSimulateSuccess={localCheckout.onSuccess}
-            onSimulateFailure={localCheckout.onFailure}
-          />
-        ) : null}
+
       </main>
     );
   }

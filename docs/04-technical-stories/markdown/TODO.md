@@ -19,6 +19,8 @@ Epic detail: [T6](T6.md) (migration), [T4](T4.md) (security). Audit: `docs/06-qu
 | 8 | Restrict any-signed-in write on `programs`, `events`, `assessments` (use `/api/fn` create/update handlers only) and storage buckets `programs`/`events` | |
 | 9 | Confirm Supabase **Email OTP Length** (6 vs default 8) and custom-SMTP rate limits | Dashboard → Auth |
 | 10 | Rotate the exposed Resend key; set `RESEND_API_KEY` + `CRON_SECRET` on Vercel | Runbook §5, §11 |
+| 11 | **Reconcile legacy records** before production: review and backfill legacy pending cohort-invitation links; identify and reconcile historical treasury utilization flagged by refund reversals | `supabase/migrations/20260101000010_cohort_membership_save.sql`, `supabase/migrations/20260101000014_treasury_membership_refunds.sql` |
+| 12 | **Implement cashout payouts** before enabling production cashouts: replace the queued payout placeholder with a real provider integration, including idempotency, status handling and reconciliation | `src/server/functions/wallets/mutations.ts` |
 
 ## P1 — Cutover & cleanup (Phase 8)
 
@@ -130,7 +132,7 @@ Automatable vs manual breakdown and the full catalogue: [TEST_CASES.md](TEST_CAS
 
 | Category | Count |
 |---|---|
-| P0 items (pre-launch) | 10 |
+| P0 items (pre-launch) | 12 |
 | P1 cutover/cleanup items | 3 groups |
 | P2 quality/platform | 7 |
 | P3 backlog | ~15 |

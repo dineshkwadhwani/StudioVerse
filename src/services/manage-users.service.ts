@@ -6,16 +6,11 @@ import {
   getDocs,
   limit,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
   type Timestamp,
 } from "@/lib/db/firestore";
-import { createInvitation } from "@/services/invitations.service";
-import { getTenantMailConfig, sendInvitationEmail } from "@/services/mail.service";
-import { getTenantConfigById } from "@/tenants";
 import { auth } from "@/lib/auth/client";
+import type { InvitationDeliveryStatus } from "@/types/invitation";
 
 export type ManageUserRole = "company" | "professional" | "individual";
 
@@ -43,7 +38,12 @@ export type ManagedUserRecord = {
   updatedAt?: Timestamp;
 };
 
+export type ResolvedStudioUser = Omit<ManagedUserRecord, "userType"> & {
+  userType: ManageUserRole | "superadmin";
+};
+
 export type CreateManagedUserInput = {
+  tenantId: string;
   targetUserType: "professional" | "individual";
   firstName: string;
   lastName: string;
@@ -54,6 +54,7 @@ export type CreateManagedUserInput = {
 
 export type CreateScopedManagedUserResult = {
   operation: "created" | "associated";
+  deliveryStatus: InvitationDeliveryStatus;
   user: ManagedUserRecord;
 };
 
@@ -83,10 +84,6 @@ function normalizePhone(value: string): string {
     return `+${digits}`;
   }
   return `+${digits}`;
-}
-
-function isValidEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 function mapManagedUser(id: string, data: Record<string, unknown>): ManagedUserRecord {
@@ -121,38 +118,8 @@ function mapManagedUser(id: string, data: Record<string, unknown>): ManagedUserR
       : undefined,
     createdByUserId: toStringValue(data.createdByUserId) || undefined,
     createdByRole: toStringValue(data.createdByRole) || undefined,
-    createdAt: data.createdAt as Timestamp | undefined,
-    updatedAt: data.updatedAt as Timestamp | undefined,
-  };
-}
-
-function mapInvitationAsManagedUser(id: string, data: Record<string, unknown>): ManagedUserRecord {
-  const firstName = toStringValue(data.firstName);
-  const lastName = toStringValue(data.lastName);
-  const fullName = toStringValue(data.fullName || `${firstName} ${lastName}`.trim());
-
-  const userType =
-    toStringValue(data.userType || data.role) === "professional" ? "professional" : "individual";
-
-  return {
-    id,
-    userId: id,
-    uid: undefined,
-    tenantId: toStringValue(data.tenantId),
-    userType,
-    status: "active",
-    firstName,
-    lastName,
-    fullName,
-    email: toStringValue(data.email),
-    phoneE164: toStringValue(data.phoneE164 || data.phone),
-    companyName: toStringValue(data.companyName) || undefined,
-    associatedProfessionalId: toStringValue(data.associatedProfessionalId) || null,
-    associatedCompanyId: toStringValue(data.associatedCompanyId) || undefined,
-    createdByUserId: toStringValue(data.createdByUserId) || undefined,
-    createdByRole: toStringValue(data.createdByRole) || undefined,
-    isPending: true,
-    invitationId: id,
+    isPending: data.isPending === true,
+    invitationId: toStringValue(data.invitationId) || undefined,
     createdAt: data.createdAt as Timestamp | undefined,
     updatedAt: data.updatedAt as Timestamp | undefined,
   };
@@ -182,146 +149,88 @@ async function callScopedManagedUserApi<T>(body: Record<string, unknown>): Promi
   return payload as T;
 }
 
-async function listPendingInvitationsForCompany(args: {
-  tenantId: string;
-  companyId: string;
-}): Promise<ManagedUserRecord[]> {
-  const snap = await getDocs(
-    query(
-      collection(db, "invitations"),
-      where("tenantId", "==", args.tenantId),
-      where("associatedCompanyId", "==", args.companyId),
-      where("status", "==", "pending")
-    )
-  );
-  return snap.docs.map((row) => mapInvitationAsManagedUser(row.id, row.data() as Record<string, unknown>));
-}
-
-async function listPendingInvitationsForProfessional(args: {
-  professionalId: string;
-}): Promise<ManagedUserRecord[]> {
-  const snap = await getDocs(
-    query(
-      collection(db, "invitations"),
-      where("associatedProfessionalId", "==", args.professionalId),
-      where("status", "==", "pending")
-    )
-  );
-  return snap.docs.map((row) => mapInvitationAsManagedUser(row.id, row.data() as Record<string, unknown>));
-}
-
-export async function getUserById(userId: string): Promise<ManagedUserRecord | null> {
-  const directDocSnap = await getDoc(doc(db, "users", userId));
-  if (directDocSnap.exists()) {
-    return mapManagedUser(directDocSnap.id, directDocSnap.data() as Record<string, unknown>);
+export async function getUserById(userId: string, tenantId: string): Promise<ResolvedStudioUser | null> {
+  if (!userId.trim() || !tenantId.trim()) return null;
+  if (!auth.currentUser) return null;
+  if (auth.currentUser.uid !== userId.trim()) {
+    const response = await callScopedManagedUserApi<{ user: Record<string, unknown> | null }>({
+      action: "identity", tenantId: tenantId.trim(), userId: userId.trim(),
+    });
+    return response.user ? mapManagedUser(String(response.user.id ?? ""), response.user) : null;
   }
-
-  const directSnap = await getDocs(query(collection(db, "users"), where("userId", "==", userId), limit(1)));
-  if (!directSnap.empty) {
-    const row = directSnap.docs[0];
-    return mapManagedUser(row.id, row.data() as Record<string, unknown>);
+  const directDocSnap = await getDoc(doc(db, "users", userId.trim()));
+  if (!directDocSnap.exists()) return null;
+  const profile = directDocSnap.data() as Record<string, unknown>;
+  if (profile.userType === "superadmin") {
+    if (profile.status !== "active" || auth.currentUser?.uid !== directDocSnap.id) return null;
+    return {
+      ...mapManagedUser(directDocSnap.id, profile),
+      userType: "superadmin",
+      associatedCompanyId: undefined,
+      associatedCompanyIds: undefined,
+      associatedProfessionalId: null,
+    };
   }
-
-  const uidSnap = await getDocs(query(collection(db, "users"), where("uid", "==", userId), limit(1)));
-  if (!uidSnap.empty) {
-    const row = uidSnap.docs[0];
-    return mapManagedUser(row.id, row.data() as Record<string, unknown>);
-  }
-
-  return null;
+  const memberships = await getDocs(query(
+    collection(db, "tenantMemberships"),
+    where("userId", "==", directDocSnap.id),
+    where("tenantId", "==", tenantId.trim()),
+    where("status", "==", "active"),
+    limit(1),
+  ));
+  if (memberships.empty) return null;
+  const membership = memberships.docs[0].data() as Record<string, unknown>;
+  if (membership.userType !== "company" && membership.userType !== "professional" && membership.userType !== "individual") return null;
+  return mapManagedUser(directDocSnap.id, {
+    ...profile,
+    userId: directDocSnap.id,
+    tenantId: membership.tenantId,
+    userType: membership.userType,
+    status: membership.status,
+    associatedCompanyId: membership.associatedCompanyId,
+    associatedCompanyIds: membership.associatedCompanyIds,
+    associatedProfessionalId: membership.associatedProfessionalId,
+    companyName: membership.companyName,
+    createdByUserId: membership.createdByUserId,
+    createdByRole: membership.createdByRole,
+  });
 }
 
 export async function listManagedUsersForCompany(args: {
   tenantId: string;
   companyId: string;
 }): Promise<ManagedUserRecord[]> {
-  const [snap, pending] = await Promise.all([
-    getDocs(query(collection(db, "users"), where("tenantId", "==", args.tenantId))),
-    listPendingInvitationsForCompany({ tenantId: args.tenantId, companyId: args.companyId }),
-  ]);
-  const claimed = snap.docs
-    .map((row) => mapManagedUser(row.id, row.data() as Record<string, unknown>))
-    .filter(
-      (row) =>
-        (row.userType === "professional" || row.userType === "individual") &&
-        row.associatedCompanyId === args.companyId
-    );
-  return [...claimed, ...pending].sort((left, right) => left.fullName.localeCompare(right.fullName));
+  return listScopedUsers(args.tenantId, "list", args.companyId);
 }
 
 export async function listManagedUsersForProfessional(args: {
+  tenantId: string;
   professionalId: string;
 }): Promise<ManagedUserRecord[]> {
-  const idCandidates = new Set<string>([toStringValue(args.professionalId)]);
-  const professional = await getUserById(args.professionalId);
-
-  if (professional) {
-    idCandidates.add(toStringValue(professional.id));
-    idCandidates.add(toStringValue(professional.userId));
-    if (professional.uid) {
-      idCandidates.add(toStringValue(professional.uid));
-    }
-  }
-
-  const normalizedIds = Array.from(idCandidates).filter(Boolean);
-
-  const snaps = await Promise.all(
-    normalizedIds.map((professionalId) =>
-      getDocs(
-        query(
-          collection(db, "users"),
-          where("associatedProfessionalId", "==", professionalId)
-        )
-      )
-    )
-  );
-
-  const merged = new Map<string, ManagedUserRecord>();
-  for (const snap of snaps) {
-    snap.docs.forEach((row) => {
-      const mapped = mapManagedUser(row.id, row.data() as Record<string, unknown>);
-      merged.set(mapped.id, mapped);
-    });
-  }
-
-  const pendingSnaps = await Promise.all(
-    normalizedIds.map((professionalId) =>
-      listPendingInvitationsForProfessional({ professionalId })
-    )
-  );
-  for (const list of pendingSnaps) {
-    for (const row of list) {
-      merged.set(row.id, row);
-    }
-  }
-
-  return Array.from(merged.values())
-    .filter((row) => row.userType === "individual")
-    .sort((left, right) => left.fullName.localeCompare(right.fullName));
+  return listScopedUsers(args.tenantId, "list", args.professionalId);
 }
 
 export async function listProfessionalsForCoachDropdown(args: {
   tenantId: string;
   companyId: string;
 }): Promise<ManagedUserRecord[]> {
-  const snap = await getDocs(query(collection(db, "users"), where("tenantId", "==", args.tenantId)));
-  return snap.docs
-    .map((row) => mapManagedUser(row.id, row.data() as Record<string, unknown>))
-    .filter(
-      (row) =>
-        row.userType === "professional" &&
-        row.status === "active" &&
-        (!row.associatedCompanyId || row.associatedCompanyId === args.companyId)
-    )
-    .sort((left, right) => left.fullName.localeCompare(right.fullName));
+  return listScopedUsers(args.tenantId, "coaches", args.companyId);
+}
+
+async function listScopedUsers(tenantId: string, action: "list" | "coaches", scopeId: string): Promise<ManagedUserRecord[]> {
+  const result = await callScopedManagedUserApi<{ users: Record<string, unknown>[] }>({ tenantId, action, scopeId });
+  return result.users.map((user) => mapManagedUser(String(user.id ?? ""), user))
+    .sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
 export async function createScopedManagedUser(input: CreateManagedUserInput): Promise<CreateScopedManagedUserResult> {
   const response = await callScopedManagedUserApi<{
     operation: "created" | "associated";
+    deliveryStatus?: unknown;
     user: Record<string, unknown>;
   }>({
     action: "create",
+    tenantId: input.tenantId,
     targetUserType: input.targetUserType,
     firstName: toStringValue(input.firstName),
     lastName: toStringValue(input.lastName),
@@ -332,11 +241,17 @@ export async function createScopedManagedUser(input: CreateManagedUserInput): Pr
 
   return {
     operation: response.operation,
+    deliveryStatus:
+      response.deliveryStatus === "sent" || response.deliveryStatus === "blocked" ||
+      response.deliveryStatus === "failed" || response.deliveryStatus === "not_sent"
+        ? response.deliveryStatus
+        : "unknown",
     user: mapManagedUser(String(response.user.id ?? ""), response.user),
   };
 }
 
 export async function lookupScopedIndividualByPhone(input: {
+  tenantId: string;
   targetUserType: "professional" | "individual";
   phoneE164: string;
   coachProfessionalId?: string;
@@ -346,6 +261,7 @@ export async function lookupScopedIndividualByPhone(input: {
     user?: Record<string, unknown>;
   }>({
     action: "lookup",
+    tenantId: input.tenantId,
     targetUserType: input.targetUserType,
     firstName: "",
     lastName: "",

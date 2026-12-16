@@ -15,8 +15,11 @@ import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
 import { db } from "@/services/firebase";
 import { storage } from "@/services/firebase";
 import { formatExperienceValue } from "@/lib/profile/experience";
+import { computeProfileCompletion } from "@/lib/profile/completion";
 import { issueProfileCompletionRewardForUser, issueRegistrationBonusForUser } from "@/services/wallet.service";
 import { sendNotificationEmail } from "@/services/notification.service";
+import { getUserById } from "@/services/manage-users.service";
+import { isRegisterableRole } from "@/lib/auth/types";
 import type {
   ProfileUserType,
   UserProfileRecord,
@@ -27,6 +30,7 @@ type ProfileDocData = Record<string, unknown>;
 
 const IMMUTABLE_USER_FIELDS = [
   "userType",
+  "profileType",
   "role",
   "tenantId",
   "associatedCompanyId",
@@ -73,142 +77,8 @@ function resolveUserType(data: ProfileDocData): ProfileUserType {
   return "individual";
 }
 
-function isCompletedValue(value: unknown): boolean {
-  if (typeof value === "boolean") {
-    return value;
-  }
-
-  if (Array.isArray(value)) {
-    return value.length > 0;
-  }
-
-  return normalizeString(value).length > 0;
-}
-
-function getMandatoryFieldValues(profile: UserProfileRecord): unknown[] {
-  if (profile.userType === "company") {
-    return [
-      profile.fullName,
-      profile.userType,
-      profile.companyName,
-      profile.city,
-      profile.phoneE164,
-      profile.email,
-    ];
-  }
-
-  return [profile.fullName, profile.userType, profile.city, profile.phoneE164, profile.email];
-}
-
-function getTrackedFieldValues(profile: UserProfileRecord): unknown[] {
-  if (profile.userType === "company") {
-    return [
-      profile.fullName,
-      profile.userType,
-      profile.companyName,
-      profile.companyType,
-      profile.city,
-      profile.phoneE164,
-      profile.email,
-      profile.addressLine1,
-      profile.state,
-      profile.country,
-      profile.postalCode,
-      profile.companyLegalName,
-      profile.companyDisplayName,
-      profile.companyDescription,
-      profile.industry,
-      profile.employeeCountRange,
-      profile.primaryContactName,
-      profile.websiteUrl,
-    ];
-  }
-
-  if (profile.userType === "professional") {
-    return [
-      profile.fullName,
-      profile.userType,
-      profile.city,
-      profile.phoneE164,
-      profile.email,
-      profile.companyName,
-      profile.addressLine1,
-      profile.highestDegreeHeld,
-      profile.fieldOfStudy,
-      profile.yearsOfExperience,
-      profile.currentRole,
-      profile.bio,
-      profile.linkedinUrl,
-      profile.instagramHandle,
-      profile.youtubeChannel,
-      profile.websiteUrl,
-      profile.professionalHeadline,
-      profile.expertiseAreas,
-      profile.certifications,
-      profile.coachingExperienceYears,
-      profile.trainingExperienceYears,
-      profile.industryFocus,
-      profile.languagesSpoken,
-      profile.coachExperienceSummary,
-      profile.coachIndustryExperience,
-      profile.coachMethods,
-      profile.coachTargetAudience,
-      profile.coachSessionFormats,
-      profile.coachCredentials,
-      profile.coachOutcomeFocus,
-      profile.coachAvailability,
-    ];
-  }
-
-  return [
-    profile.fullName,
-    profile.userType,
-    profile.city,
-    profile.phoneE164,
-    profile.email,
-    profile.companyName,
-    profile.addressLine1,
-    profile.highestDegreeHeld,
-    profile.fieldOfStudy,
-    profile.yearsOfExperience,
-    profile.currentRole,
-    profile.bio,
-    profile.linkedinUrl,
-    profile.instagramHandle,
-    profile.youtubeChannel,
-    profile.websiteUrl,
-      profile.individualPortalPurpose,
-      profile.individualExperienceLevel,
-      profile.individualExpertiseLevel,
-      profile.industryFocus,
-      profile.expertiseAreas,
-      profile.languagesSpoken,
-      profile.individualDevelopmentAreas,
-      profile.individualLearningPreferences,
-      profile.individualTargetAudience,
-      profile.individualGoals,
-      profile.individualTimeCommitment,
-      profile.individualPreferredSessionFormat,
-      profile.individualTargetOutcomes,
-      profile.individualCurrentChallenges,
-  ];
-}
-
 function applyComputedFields(profile: UserProfileRecord): UserProfileRecord {
-  const mandatoryFieldValues = getMandatoryFieldValues(profile);
-  const trackedFieldValues = getTrackedFieldValues(profile);
-  const completedTrackedFields = trackedFieldValues.filter((value) => isCompletedValue(value)).length;
-  const completionPercent = trackedFieldValues.length === 0
-    ? 0
-    : Math.round((completedTrackedFields / trackedFieldValues.length) * 100);
-  const mandatoryProfileCompleted = mandatoryFieldValues.every((value) => isCompletedValue(value));
-
-  return {
-    ...profile,
-    mandatoryProfileCompleted,
-    profileCompletionPercent: completionPercent,
-    assignmentEligible: mandatoryProfileCompleted,
-  };
+  return { ...profile, ...computeProfileCompletion({ ...profile }, profile.userType) };
 }
 
 async function sendSelfRegistrationWelcomeNotification(profile: UserProfileRecord): Promise<void> {
@@ -325,6 +195,23 @@ function mapUserProfile(id: string, data: ProfileDocData): UserProfileRecord {
   });
 }
 
+async function mapStudioProfile(id: string, data: ProfileDocData, tenantId?: string): Promise<UserProfileRecord | null> {
+  if (!tenantId || tenantId === "platform") {
+    return mapUserProfile(id, data);
+  }
+  const membership = await getUserById(id, tenantId);
+  if (!membership || membership.status !== "active") return null;
+  if (membership.userType === "superadmin" && data.userType === "superadmin") return mapUserProfile(id, data);
+  if (!isRegisterableRole(membership.userType)) throw new Error("Invalid studio profile role.");
+  return mapUserProfile(id, {
+    ...data,
+    tenantId,
+    userType: membership.userType,
+    profileType: membership.userType,
+    status: membership.status,
+  });
+}
+
 async function resolveProfileSnapshot(args: {
   userId: string;
   tenantId?: string;
@@ -349,25 +236,12 @@ async function resolveProfileSnapshot(args: {
     return uidSnap.docs[0];
   }
 
-  if (args.phoneE164 && args.tenantId) {
-    const phoneQuery = query(
-      collection(db, "users"),
-      where("phoneE164", "==", args.phoneE164),
-      where("tenantId", "==", args.tenantId),
-      limit(1),
-    );
-    const phoneSnap = await getDocs(phoneQuery);
-    if (!phoneSnap.empty) {
-      return phoneSnap.docs[0];
-    }
-  }
-
   return null;
 }
 
 function toProfileDocData(input: UserProfileSaveInput, current?: UserProfileRecord): ProfileDocData {
   const fullName = normalizeString(input.fullName || current?.fullName);
-  const userType = input.userType ?? current?.userType ?? "individual";
+  const userType = current?.userType ?? input.userType ?? "individual";
   const companyName = normalizeString(input.companyName ?? current?.companyName);
   const profile = applyComputedFields({
     id: input.profileId ?? current?.id ?? input.userId,
@@ -560,6 +434,9 @@ function preserveImmutableUserFields(payload: ProfileDocData, existingData?: Pro
       next[field] = existingData[field];
     }
   }
+  if (!("profileType" in existingData) && existingData.userType) {
+    next.profileType = existingData.userType;
+  }
 
   return next;
 }
@@ -597,26 +474,24 @@ export async function getUserProfile(args: {
     return null;
   }
 
-  return mapUserProfile(snapshot.id, snapshot.data() as ProfileDocData);
+  return mapStudioProfile(snapshot.id, snapshot.data() as ProfileDocData, args.tenantId);
 }
 
 export async function getUserProfileByPhone(args: {
   phoneE164: string;
   tenantId: string;
 }): Promise<UserProfileRecord | null> {
+  if (!args.phoneE164.trim() || !args.tenantId.trim()) return null;
   const phoneQuery = query(
     collection(db, "users"),
     where("phoneE164", "==", args.phoneE164),
-    where("tenantId", "==", args.tenantId),
-    limit(1),
   );
   const snapshot = await getDocs(phoneQuery);
-
-  if (snapshot.empty) {
-    return null;
+  for (const row of snapshot.docs) {
+    const profile = await mapStudioProfile(row.id, row.data() as ProfileDocData, args.tenantId);
+    if (profile) return profile;
   }
-
-  return mapUserProfile(snapshot.docs[0].id, snapshot.docs[0].data() as ProfileDocData);
+  return null;
 }
 
 export async function saveUserProfile(input: UserProfileSaveInput): Promise<UserProfileRecord> {
@@ -627,9 +502,10 @@ export async function saveUserProfile(input: UserProfileSaveInput): Promise<User
     profileId: input.profileId,
   });
   const current = existingSnapshot
-    ? mapUserProfile(existingSnapshot.id, existingSnapshot.data() as ProfileDocData)
+    ? await mapStudioProfile(existingSnapshot.id, existingSnapshot.data() as ProfileDocData, input.tenantId)
     : undefined;
-  const resolvedUserType = input.userType ?? current?.userType ?? "individual";
+  if (existingSnapshot && !current) throw new Error("No active profile in this studio.");
+  const resolvedUserType = current?.userType ?? input.userType ?? "individual";
   const resolvedEmail = normalizeString(input.email ?? current?.email).toLowerCase();
 
   if (resolvedUserType === "company") {
@@ -646,7 +522,7 @@ export async function saveUserProfile(input: UserProfileSaveInput): Promise<User
     ? doc(db, "users", existingSnapshot.id)
     : doc(db, "users", input.userId);
   const payload = preserveImmutableUserFields(
-    toProfileDocData(input, current),
+    toProfileDocData(input, current ?? undefined),
     existingSnapshot ? (existingSnapshot.data() as ProfileDocData) : undefined,
   );
 
@@ -661,7 +537,8 @@ export async function saveUserProfile(input: UserProfileSaveInput): Promise<User
   );
 
   const savedSnapshot = await getDoc(targetRef);
-  const savedProfile = mapUserProfile(savedSnapshot.id, savedSnapshot.data() as ProfileDocData);
+  const savedProfile = await mapStudioProfile(savedSnapshot.id, savedSnapshot.data() as ProfileDocData, input.tenantId);
+  if (!savedProfile) throw new Error("No active profile in this studio.");
   const previousCompletionPercent = current?.profileCompletionPercent ?? 0;
   let profileCompletionRewardStatus: UserProfileRecord["profileCompletionRewardStatus"];
 

@@ -103,12 +103,7 @@ export default function LoginRegisterModal({
 
     if (result.status === 'no-profile') {
       setUserNotFound(true);
-      setInfo('No account found for this email. Register now to continue.');
-      return;
-    }
-
-    if (result.status === 'wrong-studio') {
-      setError('This email is already registered with a different studio.');
+      setInfo('You are not registered in this studio. Register now to continue.');
       return;
     }
 
@@ -255,7 +250,7 @@ export default function LoginRegisterModal({
           email: profile.email,
           phoneE164: profile.phone,
           tenantId: profile.tenantId,
-          userType: role,
+          userType: profile.role as UserRole,
         });
       } catch {}
 

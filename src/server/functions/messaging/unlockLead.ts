@@ -2,6 +2,7 @@ import "server-only";
 import { adminDb } from "@/server/db";
 import { doc, serverTimestamp } from "@/lib/db/firestore";
 import { FnError, str, type FnHandler } from "@/server/functions/types";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
 import {
   buildLeadUnlockId,
   debitUnlockerAndCreditTreasury,
@@ -30,25 +31,25 @@ export const unlockLead: FnHandler = async (data, caller): Promise<UnlockLeadOut
     throw new FnError("invalid-argument", "Cannot unlock your own lead.");
   }
 
-  const actor = await resolveActor(caller.uid);
-  if (actor.tenantId !== tenantId) {
+  if (caller.profile?.tenantId !== tenantId) {
     throw new FnError("permission-denied", "Tenant mismatch.");
   }
+  const actor = await resolveActor(caller.uid, tenantId);
 
-  const [leadSnap, tenantSnap] = await Promise.all([
+  const [leadSnap, tenantSnap, leadMembership] = await Promise.all([
     adminDb.getDoc(doc({}, "users", leadUserId)),
     adminDb.getDoc(doc({}, "tenants", tenantId)),
+    getActiveTenantMembership(leadUserId, tenantId),
   ]);
   if (!leadSnap.exists()) throw new FnError("not-found", "Lead user not found.");
 
-  const leadData = leadSnap.data() as Record<string, unknown>;
-  if (String(leadData.tenantId ?? "") !== tenantId) {
+  if (!leadMembership) {
     throw new FnError("failed-precondition", "Lead does not belong to this tenant.");
   }
-  const leadKind = resolveLeadKindForUserType(String(leadData.userType ?? ""));
+  const leadKind = resolveLeadKindForUserType(leadMembership.userType);
 
   // Association rule applies when a Coach/Company is unlocking another user.
-  if (actor.userType !== "individual" && isUserAssociated(leadData)) {
+  if (actor.userType !== "individual" && isUserAssociated(leadMembership)) {
     throw new FnError("permission-denied", "This user is already associated with another coach or company.");
   }
 

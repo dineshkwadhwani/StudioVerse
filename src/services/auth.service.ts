@@ -80,11 +80,11 @@ export async function setUserPassword(password: string): Promise<void> {
 }
 
 // Resolves the signed-in user's profile for a studio (claims a pending invitation by email if present).
-export async function bootstrapSession(tenantId: string): Promise<SessionBootstrapResult> {
+export async function bootstrapSession(tenantId: string, claimInvitation = true): Promise<SessionBootstrapResult> {
   const response = await fetch("/api/auth/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tenantId }),
+    body: JSON.stringify({ tenantId, claimInvitation }),
   });
   const payload = (await response.json().catch(() => ({}))) as SessionBootstrapResult & { error?: string };
   if (!response.ok) throw new Error(payload.error ?? "Could not load your profile.");
@@ -113,6 +113,8 @@ export async function registerProfile(input: RegisterInput): Promise<SessionProf
 
 // Mirrors the profile into sessionStorage for the existing cs_* readers.
 export function storeSessionProfile(profile: SessionProfile): void {
+  sessionStorage.setItem(`cs_profile:${profile.tenantId}`, JSON.stringify(profile));
+  sessionStorage.setItem("cs_tenant", profile.tenantId);
   sessionStorage.setItem("cs_uid", profile.id);
   sessionStorage.setItem("cs_profile_id", profile.id);
   sessionStorage.setItem("cs_role", profile.role);
@@ -121,8 +123,16 @@ export function storeSessionProfile(profile: SessionProfile): void {
   sessionStorage.setItem("cs_phone", profile.phone);
 }
 
-export function clearStoredSession(): void {
-  ["cs_uid", "cs_profile_id", "cs_role", "cs_name", "cs_email", "cs_phone"].forEach((key) =>
+export function clearActiveSession(): void {
+  ["cs_uid", "cs_profile_id", "cs_role", "cs_name", "cs_email", "cs_phone", "cs_tenant"].forEach((key) =>
     sessionStorage.removeItem(key),
   );
+}
+
+export function clearStoredSession(): void {
+  clearActiveSession();
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i);
+    if (key?.startsWith("cs_profile:")) sessionStorage.removeItem(key);
+  }
 }

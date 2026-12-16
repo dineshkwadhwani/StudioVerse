@@ -9,8 +9,12 @@ import {
 } from "./eventSchemas";
 import {
   assertContentManager,
+  assertContentOwner,
+  assertNewContentPlacement,
   businessValidationError,
-  promotionChanges,
+  nextContentVersion,
+  preserveContentPlacement,
+  scopeCreatorInput,
   writeAuditLog,
   zodValidationError,
 } from "./shared";
@@ -40,22 +44,24 @@ function parseEvent(data: Record<string, unknown>): EventWriteInput {
 
 export const createEvent: FnHandler = async (data, caller) => {
   assertContentManager(caller, "Events");
-  const input = parseEvent(data);
+  const input = scopeCreatorInput(caller, parseEvent(data));
+  assertNewContentPlacement(caller, input);
 
   const businessIssues = validateEventBusinessRules(input);
   if (businessIssues.length > 0) throw businessValidationError("Event", businessIssues);
 
   const ref = doc({}, "events", input.id || undefined);
-  if ((await adminDb.getDoc(ref)).exists()) {
-    throw new FnError("already-exists", "Event already exists.");
-  }
-
-  await adminDb.setDoc(ref, {
-    ...toFirestoreEventData(input),
-    createdBy: caller.uid,
-    updatedBy: caller.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  await adminDb.runTransaction({}, async (tx) => {
+    if ((await tx.get(ref)).exists()) {
+      throw new FnError("already-exists", "Event already exists.");
+    }
+    tx.set(ref, {
+      ...toFirestoreEventData(input),
+      createdBy: caller.uid,
+      updatedBy: caller.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   });
 
   await writeAuditLog({
@@ -80,7 +86,7 @@ export const createEvent: FnHandler = async (data, caller) => {
 
 export const updateEvent: FnHandler = async (data, caller) => {
   assertContentManager(caller, "Events");
-  const input = parseEvent(data);
+  const input = scopeCreatorInput(caller, parseEvent(data));
 
   if (!input.id) {
     throw new FnError("invalid-argument", "Event id is required for updates.");
@@ -90,35 +96,28 @@ export const updateEvent: FnHandler = async (data, caller) => {
   if (businessIssues.length > 0) throw businessValidationError("Event", businessIssues);
 
   const ref = doc({}, "events", input.id);
-  const existingSnap = await adminDb.getDoc(ref);
-  if (!existingSnap.exists()) {
-    throw new FnError("not-found", "Event not found.");
-  }
-
-  const existing = existingSnap.data() ?? {};
-  assertImmutableFields(existing, input);
-
-  await adminDb.setDoc(
-    ref,
-    { ...toFirestoreEventData(input), updatedBy: caller.uid, updatedAt: serverTimestamp() },
-    { merge: true },
-  );
+  await adminDb.runTransaction({}, async (tx) => {
+    const existingSnap = await tx.get(ref);
+    if (!existingSnap.exists()) throw new FnError("not-found", "Event not found.");
+    const existing = existingSnap.data() ?? {};
+    assertContentOwner(caller, existing, input.tenantId);
+    assertImmutableFields(existing, input);
+    const payload = preserveContentPlacement(caller, existing, input, toFirestoreEventData(input));
+    const effective = { ...input, status: payload.status ?? existing.status, publicationState: payload.publicationState ?? existing.publicationState } as EventWriteInput;
+    const effectiveIssues = validateEventBusinessRules(effective);
+    if (effectiveIssues.length > 0) throw businessValidationError("Event", effectiveIssues);
+    tx.set(ref, { ...payload, updatedBy: caller.uid, updatedAt: nextContentVersion(existing.updatedAt) }, { merge: true });
+  });
 
   await writeAuditLog({
     actorId: caller.uid,
-    actionType: input.status === "published" ? "event.updated_or_published" : "event.updated",
+    actionType: "event.updated",
     targetCollection: "events",
     targetId: input.id,
     tenantId: input.tenantId,
     metadata: {
-      promoted: input.promoted,
-      promotionPackageId: input.promotionPackageId,
-      promotionStatus: input.promotionStatus,
       visibility: input.visibility,
-      publicationState: input.publicationState,
-      status: input.status,
       eventDateTime: input.eventDateTime,
-      ...promotionChanges(existing, input, true),
     },
   });
 

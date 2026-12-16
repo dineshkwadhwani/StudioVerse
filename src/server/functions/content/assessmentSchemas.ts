@@ -71,7 +71,8 @@ export type AssessmentWriteInput = z.infer<typeof assessmentWriteSchema>;
 export function validateAssessmentBusinessRules(input: AssessmentWriteInput): string[] {
   const issues: string[] = [];
   const tenantIds = input.tenantIds.length > 0 ? input.tenantIds : [input.tenantId];
-  const isPublishing = input.status === "published" || input.publicationState === "published";
+  const isPublishing = input.status === "published" || input.publicationState === "published" ||
+    input.publicationState === "pending_publication_review";
 
   if (tenantIds.length === 0) {
     issues.push("At least one tenant is required.");
@@ -93,7 +94,7 @@ export function validateAssessmentBusinessRules(input: AssessmentWriteInput): st
     issues.push("promotionPackageId is required when promotion is approved.");
   }
 
-  if (input.listingStatus === "requested" && !input.listingPackageId) {
+  if (input.listingStatus === "requested" && !input.listingPackageId && input.ownershipScope !== "platform") {
     issues.push("listingPackageId is required when listing approval is requested.");
   }
 

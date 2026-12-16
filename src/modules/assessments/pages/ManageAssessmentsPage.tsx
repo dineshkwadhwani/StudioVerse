@@ -191,7 +191,7 @@ export default function ManageAssessmentsPage({ config, showHeader = true, searc
                 </select>
               </div>
               <div className={styles.actions}>
-                <button type="button" className={styles.addButton} onClick={() => router.push("/admin")}>Add Assessment</button>
+                {userRole === "superadmin" ? <button type="button" className={styles.addButton} onClick={() => router.push("/admin")}>Add Assessment</button> : null}
               </div>
             </div>
           </div>

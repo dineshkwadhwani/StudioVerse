@@ -43,7 +43,7 @@ Tenant configs: `coaching-studio` (coachingstudio.in), `training-studio` (traini
 `src/proxy.ts`:
 1. Bypasses `/api`, `/_next`, static assets and `/admin`.
 2. Resolves tenant from the host (`resolveTenantByHost`: strips port and `www.`, matches domain or subdomain). On a tenant domain, `/` → `/{tenant}` and other paths → `/{tenant}{path}` (rewrite). Path-based access (`/coaching-studio/...`) works on any host (e.g. localhost).
-3. For protected route keys, validates the Supabase session (`resolveProxyAuth`, refreshing cookies), loads `users.user_type`, redirects to `/{tenant}/auth` (no session) or `/{tenant}/dashboard` (role not allowed). Matrix in `AUTH_AND_ACCESS.md` §7.
+3. For protected route keys, validates the Supabase session (`resolveProxyAuth`, refreshing cookies), loads the user's role and tenant, redirects to `/{tenant}/auth` (no session or wrong tenant) or `/{tenant}/dashboard` (role not allowed). Superadmins are exempt from the tenant match. Matrix in `AUTH_AND_ACCESS.md` §7.
 
 Client-side tenant resolution (`src/lib/tenant/resolver.ts`): `NEXT_PUBLIC_TENANT_ID` / `NEXT_PUBLIC_STUDIO_TYPE`, else browser hostname. Each `app/{tenant}/layout.tsx` mounts `TenantProvider`, `BrandingProvider` and the bot widget; `TenantGate` renders "Under Construction" / offline states from the `tenants` row.
 

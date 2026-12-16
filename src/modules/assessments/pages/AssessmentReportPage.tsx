@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useParams, usePathname } from "next/navigation";
+import { useParams } from "next/navigation";
+import { useTenant } from "@/hooks/useTenant";
 import DetailModal, { type DetailItem } from "@/modules/activities/components/DetailModal";
 import {
   DEFAULT_REPORT_STYLE,
@@ -271,7 +272,7 @@ const SECTION_STYLES = {
 
 export default function AssessmentReportPage() {
   const params = useParams<{ assignmentId: string }>();
-  const pathname = usePathname();
+  const routeTenantId = useTenant().id;
   const assignmentId = params?.assignmentId ?? "";
   const [report, setReport] = useState<AssessmentReportRecord | null>(null);
   const [recommendations, setRecommendations] = useState<AssessmentReportRecommendation[]>([]);
@@ -282,7 +283,6 @@ export default function AssessmentReportPage() {
   const [viewerName, setViewerName] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const routeTenantId = pathname.split("/")[1] || "coaching-studio";
   const showRawAiResponse =
     typeof window !== "undefined" &&
     (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
@@ -293,7 +293,7 @@ export default function AssessmentReportPage() {
       return;
     }
 
-    void getLatestAssessmentReportByAssignmentId(assignmentId)
+    void getLatestAssessmentReportByAssignmentId(assignmentId, routeTenantId)
       .then((row) => {
         if (!row) {
           setError("No assessment report found yet. Complete the assessment first.");
@@ -320,7 +320,7 @@ export default function AssessmentReportPage() {
       .finally(() => {
         setLoading(false);
       });
-  }, [assignmentId]);
+  }, [assignmentId, routeTenantId]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {

@@ -1,843 +1,301 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { requireAuthUser } from "@/lib/auth/server";
-import { adminDb } from "@/server/db";
-import { deleteAuthUser, ensureAuthUserByEmail } from "@/server/auth-admin";
-import { collection, doc, limit, query, serverTimestamp, where } from "@/lib/db/firestore";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
+import { getTenantConfigById } from "@/tenants";
 import { getTenantDisplayName, resolveTemplateForTenant } from "@/lib/notifications/templateResolver";
+import type { InvitationDeliveryStatus } from "@/types/invitation";
 
-type AppUserType = "company" | "professional" | "individual";
-
-type CreateScopedUserBody = {
-  action?: "lookup" | "create";
-  targetUserType: "professional" | "individual";
-  firstName: string;
-  lastName: string;
+type Role = "company" | "professional" | "individual";
+type Membership = {
+  user_id: string;
+  tenant_id: string;
+  user_type: Role;
+  status: string;
+  associated_company_id: string | null;
+  associated_professional_id: string | null;
+  company_name: string | null;
+};
+type Profile = {
+  id: string;
   email: string;
-  phoneE164?: string;
-  coachProfessionalId?: string;
+  full_name: string;
+  first_name: string | null;
+  last_name: string | null;
+  phone_e164: string | null;
+  user_type: string;
+  status: string;
 };
 
-type UserDoc = {
-  uid?: string;
-  userId?: string;
-  name?: string;
-  fullName?: string;
-  firstName?: string;
-  lastName?: string;
-  email?: string;
-  phoneE164?: string;
-  phone?: string;
-  userType?: AppUserType;
-  profileType?: AppUserType;
-  role?: AppUserType;
-  status?: "active" | "inactive";
-  tenantId?: string;
-  companyName?: string;
-  associatedCompanyId?: string;
-  associatedProfessionalId?: string | null;
-  createdByUserId?: string;
-  createdByRole?: AppUserType;
-  assignmentEligible?: boolean;
-  mandatoryProfileCompleted?: boolean;
-  profileCompletionPercent?: number;
-  createdAt?: unknown;
-  updatedAt?: unknown;
+const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+const phone = (value: unknown) => {
+  const raw = text(value);
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  return `+${!raw.startsWith("+") && digits.length === 10 ? `91${digits}` : digits}`;
 };
+const fields = "id,email,full_name,first_name,last_name,phone_e164,user_type,status";
+const membershipFields = "user_id,tenant_id,user_type,status,associated_company_id,associated_professional_id,company_name";
 
-type ResolvedCompanyScope = {
-  companyId: string | null;
-  companyName: string;
-};
-
-function normalize(value: string): string {
-  return value.trim();
+function managedUser(profile: Profile, membership: Membership) {
+  return {
+    id: profile.id, userId: profile.id, uid: profile.id, tenantId: membership.tenant_id,
+    userType: membership.user_type, status: membership.status, fullName: profile.full_name,
+    firstName: profile.first_name ?? "", lastName: profile.last_name ?? "", email: profile.email,
+    phoneE164: profile.phone_e164 ?? "", companyName: membership.company_name ?? "",
+    associatedCompanyId: membership.associated_company_id,
+    associatedProfessionalId: membership.associated_professional_id,
+  };
 }
 
-function normalizeEmail(value: string): string {
-  return normalize(value).toLowerCase();
+function pendingUser(inv: Record<string, unknown>) {
+  return {
+    id: inv.id, userId: inv.id, tenantId: inv.tenant_id, userType: inv.user_type,
+    status: "active", firstName: inv.first_name, lastName: inv.last_name, fullName: inv.full_name,
+    email: inv.email, phoneE164: inv.phone_e164, companyName: inv.company_name,
+    associatedCompanyId: inv.associated_company_id, associatedProfessionalId: inv.associated_professional_id,
+    createdByUserId: inv.created_by_user_id, createdByRole: inv.created_by_role,
+    isPending: true, invitationId: inv.id,
+  };
 }
 
-function normalizePhone(value: string): string {
-  const trimmed = value.trim();
-  const digits = trimmed.replace(/\D/g, "");
-  if (!digits) {
-    return "";
-  }
-  if (trimmed.startsWith("+")) {
-    return `+${digits}`;
-  }
-  if (digits.length === 10) {
-    return `+91${digits}`;
-  }
-  if (digits.length > 10 && digits.startsWith("91")) {
-    return `+${digits}`;
-  }
-  return `+${digits}`;
-}
-
-function isValidEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return "Unknown error.";
-}
-
-function renderTemplate(template: string, values: Record<string, string>): string {
-  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
-}
-
-type NotificationDeliveryStatus = "sent" | "blocked" | "failed";
-type ManagedNotificationType = "managedUserWelcome" | "registrationBonusIssued";
-
-async function logNotificationEvent(args: {
-  tenantId: string;
-  notificationType: ManagedNotificationType;
-  recipientEmail: string;
-  recipientName: string;
-  status: NotificationDeliveryStatus;
-  reason: string;
-  providerMessageId?: string;
-  metadata?: Record<string, unknown>;
-}): Promise<void> {
-  try {
-    await adminDb.addDoc(collection({}, "notificationLogs"), {
-      tenantId: args.tenantId,
-      notificationType: args.notificationType,
-      recipientEmail: args.recipientEmail,
-      recipientName: args.recipientName,
-      status: args.status,
-      reason: args.reason,
-      providerMessageId: args.providerMessageId ?? "",
-      metadata: args.metadata ?? {},
-      createdAt: serverTimestamp(),
-    });
-  } catch (err) {
-    console.error("[notificationLog] write FAILED:", err);
-  }
-}
-
-async function isNotificationEnabled(tenantId: string, key: string): Promise<boolean> {
-  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", tenantId));
-  const toggles = (tenantSnap.data()?.notificationSettings?.toggles ?? {}) as Record<string, unknown>;
-  const value = toggles[key];
-  return typeof value === "boolean" ? value : true;
-}
-
-async function sendManagedUserWelcomeEmail(args: {
-  tenantId: string;
-  recipientName: string;
-  recipientEmail: string;
-  metadata?: Record<string, unknown>;
-}): Promise<void> {
-  const recipientEmail = args.recipientEmail.trim().toLowerCase();
-  if (!recipientEmail) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "Recipient email is missing.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const enabled = await isNotificationEnabled(args.tenantId, "managedUserWelcome");
-  if (!enabled) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "blocked",
-      reason: "Notification toggle disabled for tenant.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", args.tenantId));
-  const mailConfig = (tenantSnap.data()?.mailConfig ?? {}) as { enabled?: unknown; fromEmail?: unknown; fromName?: unknown };
-  if (mailConfig.enabled !== true) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "blocked",
-      reason: "Tenant mail sending is disabled.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const fromEmail = String(mailConfig.fromEmail ?? "").trim();
-  const fromName = String(mailConfig.fromName ?? "").trim();
-  if (!fromEmail || !fromName) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "Tenant mail sender is not configured.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const tenantName = getTenantDisplayName(args.tenantId);
-  const template = resolveTemplateForTenant(args.tenantId, "managedUserWelcome");
-  const subject = renderTemplate(template?.subject ?? "Welcome to {{tenantName}}", {
-    recipientName: args.recipientName,
-    tenantName,
-  });
-  const body = renderTemplate(template?.body ?? "Dear {{recipientName}},\n\nWelcome to {{tenantName}}.\n\nWarm regards,\nTeam {{tenantName}}", {
-    recipientName: args.recipientName,
-    tenantName,
-  });
-
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "RESEND_API_KEY is not configured.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: `${fromName} <${fromEmail}>`,
-      to: [recipientEmail],
-      subject,
-      text: body,
-    }),
-  });
-
+async function welcome(tenantId: string, name: string, email: string): Promise<InvitationDeliveryStatus> {
+  const admin = getSupabaseAdmin();
+  let status: InvitationDeliveryStatus = "failed";
+  let reason = "Invitation email delivery failed.";
   let providerMessageId = "";
-  let failureReason = "";
   try {
-    const payload = (await response.json()) as Record<string, unknown>;
-    providerMessageId = String(payload.id ?? "").trim();
-    failureReason = String(payload.message ?? "").trim();
+    const { data: tenant, error } = await admin.from("tenants")
+      .select("mail_config,data").eq("id", tenantId).maybeSingle();
+    if (error) throw error;
+    const config = tenant?.mail_config;
+    if (tenant?.data?.notificationSettings?.toggles?.managedUserWelcome === false || !config?.enabled) {
+      status = "blocked";
+      reason = "Tenant notifications are disabled.";
+    } else if (!config.fromEmail || !config.fromName || !process.env.RESEND_API_KEY) {
+      reason = "Email sender is not configured.";
+    } else {
+      const tenantName = getTenantDisplayName(tenantId);
+      const template = resolveTemplateForTenant(tenantId, "managedUserWelcome");
+      const render = (s: string) => s.replace(/\{\{\s*(\w+)\s*\}\}/g,
+        (_match, key: string) => ({ recipientName: name, tenantName } as Record<string, string>)[key] ?? "");
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: `${config.fromName} <${config.fromEmail}>`, to: [email],
+          subject: render(template?.subject ?? "Invitation to {{tenantName}}"),
+          text: `${render((template?.body ?? "Dear {{recipientName}},\n\nYou have been invited to join {{tenantName}}.")
+            .replace("An account has been created for you on", "You have been invited to join"))}\n\nSign in using this email address to accept your invitation.`,
+        }),
+      });
+      if (response.ok) {
+        status = "sent";
+        reason = "Invitation email accepted by provider.";
+        const payload = await response.json().catch(() => ({}));
+        providerMessageId = text(payload.id);
+      }
+    }
   } catch {
-    failureReason = "Unable to parse mail provider response.";
+    // Keep an accepted provider response even if reading its metadata fails.
   }
-
-  if (!response.ok) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "managedUserWelcome",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: failureReason || `Mail provider returned HTTP ${response.status}.`,
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  await logNotificationEvent({
-    tenantId: args.tenantId,
-    notificationType: "managedUserWelcome",
-    recipientEmail,
-    recipientName: args.recipientName,
-    status: "sent",
-    reason: "Sent via create-scoped managed-user flow.",
-    providerMessageId,
-    metadata: args.metadata,
-  });
-}
-
-async function sendRegistrationBonusIssuedEmail(args: {
-  tenantId: string;
-  recipientName: string;
-  recipientEmail: string;
-  bonusCoins: number;
-  metadata?: Record<string, unknown>;
-}): Promise<void> {
-  const recipientEmail = args.recipientEmail.trim().toLowerCase();
-  if (!recipientEmail) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "Recipient email is missing.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const enabled = await isNotificationEnabled(args.tenantId, "registrationBonusIssued");
-  if (!enabled) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "blocked",
-      reason: "Notification toggle disabled for tenant.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const tenantSnap = await adminDb.getDoc(doc({}, "tenants", args.tenantId));
-  const mailConfig = (tenantSnap.data()?.mailConfig ?? {}) as { enabled?: unknown; fromEmail?: unknown; fromName?: unknown };
-  if (mailConfig.enabled !== true) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "blocked",
-      reason: "Tenant mail sending is disabled.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const fromEmail = String(mailConfig.fromEmail ?? "").trim();
-  const fromName = String(mailConfig.fromName ?? "").trim();
-  if (!fromEmail || !fromName) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "Tenant mail sender is not configured.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const tenantName = getTenantDisplayName(args.tenantId);
-  const template = resolveTemplateForTenant(args.tenantId, "registrationBonusIssued");
-  const subject = renderTemplate(template?.subject ?? "Registration bonus credited", {
-    recipientName: args.recipientName,
-    tenantName,
-    bonusCoins: String(args.bonusCoins),
-  });
-  const body = renderTemplate(template?.body ?? "Dear {{recipientName}},\n\nYour registration bonus of {{bonusCoins}} credits has been added to your wallet in {{tenantName}}.\n\nWarm regards,\nTeam {{tenantName}}", {
-    recipientName: args.recipientName,
-    tenantName,
-    bonusCoins: String(args.bonusCoins),
-  });
-
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: "RESEND_API_KEY is not configured.",
-      metadata: args.metadata,
-    });
-    return;
-  }
-
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: `${fromName} <${fromEmail}>`,
-      to: [recipientEmail],
-      subject,
-      text: body,
-    }),
-  });
-
-  let providerMessageId = "";
-  let failureReason = "";
   try {
-    const payload = (await response.json()) as Record<string, unknown>;
-    providerMessageId = String(payload.id ?? "").trim();
-    failureReason = String(payload.message ?? "").trim();
-  } catch {
-    failureReason = "Unable to parse mail provider response.";
-  }
-
-  if (!response.ok) {
-    await logNotificationEvent({
-      tenantId: args.tenantId,
-      notificationType: "registrationBonusIssued",
-      recipientEmail,
-      recipientName: args.recipientName,
-      status: "failed",
-      reason: failureReason || `Mail provider returned HTTP ${response.status}.`,
-      metadata: args.metadata,
+    const log = await admin.from("notification_logs").insert({
+      tenant_id: tenantId, notification_type: "managedUserWelcome", status, reason,
+      recipient_name: name, recipient_email: email, provider_message_id: providerMessageId,
+      metadata: { source: "createScopedInvitation" },
     });
-    return;
+    if (log.error) console.error("[users/create-scoped] notification logging failed");
+  } catch {
+    console.error("[users/create-scoped] notification logging failed");
   }
-
-  await logNotificationEvent({
-    tenantId: args.tenantId,
-    notificationType: "registrationBonusIssued",
-    recipientEmail,
-    recipientName: args.recipientName,
-    status: "sent",
-    reason: "Sent via create-scoped managed-user flow.",
-    providerMessageId,
-    metadata: args.metadata,
-  });
-}
-
-async function resolveCreator(authUid: string) {
-  const snap = await adminDb.getDoc(doc({}, "users", authUid));
-  if (!snap.exists()) {
-    return null;
-  }
-  return {
-    id: snap.id,
-    ...(snap.data() as UserDoc),
-  };
-}
-
-function mapUserForResponse(id: string, user: UserDoc) {
-  return {
-    id,
-    ...user,
-  };
-}
-
-async function resolveCompanyScopeForCreator(args: {
-  creatorId: string;
-  creatorRole: AppUserType;
-  creator: UserDoc;
-  tenantId: string;
-}): Promise<ResolvedCompanyScope> {
-  if (args.creatorRole === "company") {
-    return {
-      companyId: args.creatorId,
-      companyName: String(args.creator.companyName ?? "").trim(),
-    };
-  }
-
-  const associatedCompanyId = String(args.creator.associatedCompanyId ?? "").trim();
-  if (!associatedCompanyId) {
-    return {
-      companyId: null,
-      companyName: String(args.creator.companyName ?? "").trim(),
-    };
-  }
-
-  const companySnap = await adminDb.getDoc(doc({}, "users", associatedCompanyId));
-  if (!companySnap.exists()) {
-    throw new Error("Associated company could not be verified.");
-  }
-
-  const companyData = companySnap.data() as UserDoc;
-  const companyRole = companyData.userType ?? companyData.profileType ?? companyData.role;
-  if (companyRole !== "company") {
-    throw new Error("Associated company scope is invalid.");
-  }
-
-  if (companyData.tenantId !== args.tenantId) {
-    throw new Error("Associated company belongs to a different tenant.");
-  }
-
-  if (companyData.status === "inactive") {
-    throw new Error("Associated company is inactive.");
-  }
-
-  // Re-fetch by creator id to ensure the active creator record is still scoped to this company.
-  const creatorSnap = await adminDb.getDoc(doc({}, "users", args.creatorId));
-  if (!creatorSnap.exists()) {
-    throw new Error("Professional creator profile could not be re-validated.");
-  }
-
-  const refreshedCreator = creatorSnap.data() as UserDoc;
-  const refreshedCreatorRole =
-    refreshedCreator.userType ?? refreshedCreator.profileType ?? refreshedCreator.role;
-
-  if (refreshedCreatorRole !== "professional") {
-    throw new Error("Professional creator role could not be verified.");
-  }
-
-  if (refreshedCreator.tenantId !== args.tenantId) {
-    throw new Error("Professional creator belongs to a different tenant.");
-  }
-
-  if (String(refreshedCreator.associatedCompanyId ?? "").trim() !== associatedCompanyId) {
-    throw new Error("Professional creator is not currently scoped to the associated company.");
-  }
-
-  return {
-    companyId: associatedCompanyId,
-    companyName: String(companyData.companyName ?? companyData.name ?? "").trim(),
-  };
+  return status;
 }
 
 export async function POST(request: NextRequest) {
   const requestId = crypto.randomUUID();
-
+  const fail = (error: string, status: number) => NextResponse.json({ error, requestId }, { status });
   try {
-    const authUser = await requireAuthUser(request);
-    if (!authUser) {
-      return NextResponse.json({ error: "Unauthorized", requestId }, { status: 401 });
+    const actor = await requireAuthUser(request);
+    if (!actor) return fail("Unauthorized.", 401);
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("Invalid request.", 400);
+    const tenantId = text(body.tenantId);
+    if (!getTenantConfigById(tenantId)) return fail("Unknown studio.", 400);
+    const admin = getSupabaseAdmin();
+    const actorProfile = await admin.from("users").select(fields).eq("id", actor.id).maybeSingle();
+    if (actorProfile.error) throw actorProfile.error;
+    if (!actorProfile.data) return fail("Account cannot manage studio users.", 403);
+    const isSuperadmin = actorProfile.data.user_type === "superadmin" && actorProfile.data.status === "active";
+    if (actorProfile.data.user_type === "superadmin" && !isSuperadmin) return fail("Account is inactive.", 403);
+    const membership = isSuperadmin ? null : await getActiveTenantMembership(actor.id, tenantId);
+    const action = text(body.action) || "create";
+    if (action === "identity") {
+      if (!isSuperadmin && !membership) return fail("An active studio membership is required.", 403);
+      const targetId = text(body.userId);
+      if (!targetId) return fail("User is required.", 400);
+      const targetMembership = await getActiveTenantMembership(targetId, tenantId);
+      if (!targetMembership) return NextResponse.json({ user: null });
+      const target = await admin.from("users").select(fields).eq("id", targetId).maybeSingle();
+      if (target.error) throw target.error;
+      if (!target.data || target.data.user_type === "superadmin") return NextResponse.json({ user: null });
+      return NextResponse.json({ user: managedUser(target.data as Profile, {
+        user_id: targetId, tenant_id: tenantId, user_type: targetMembership.userType, status: "active",
+        associated_company_id: targetMembership.associatedCompanyId,
+        associated_professional_id: targetMembership.associatedProfessionalId,
+        company_name: targetMembership.companyName,
+      }) });
+    }
+    if (!membership || (membership.userType !== "company" && membership.userType !== "professional")) {
+      return fail("An active company or professional membership is required.", 403);
     }
 
-    const creator = await resolveCreator(authUser.id);
-    if (!creator) {
-      return NextResponse.json({ error: "Creator profile not found.", requestId }, { status: 403 });
+    const companyId: string | null = membership.userType === "company" ? actor.id : membership.associatedCompanyId;
+    let companyName = membership.companyName ?? "";
+    if (companyId && membership.userType === "professional") {
+      const company = await getActiveTenantMembership(companyId, tenantId);
+      if (!company || company.userType !== "company") return fail("Associated company is not active in this studio.", 403);
+      companyName = company.companyName ?? companyName;
     }
 
-    const creatorRole = creator.userType ?? creator.profileType ?? creator.role;
-    if (creatorRole !== "company" && creatorRole !== "professional") {
-      return NextResponse.json({ error: "Only Company or Professional can create users.", requestId }, { status: 403 });
-    }
-
-    const body = (await request.json()) as CreateScopedUserBody;
-    const action = body.action ?? "create";
-    const firstName = normalize(body.firstName || "");
-    const lastName = normalize(body.lastName || "");
-    const email = normalizeEmail(body.email || "");
-    const phoneE164 = normalizePhone(body.phoneE164 || "");
-    const targetUserType = body.targetUserType;
-
-    if (action !== "lookup" && action !== "create") {
-      return NextResponse.json({ error: "Invalid action.", requestId }, { status: 400 });
-    }
-
-    if (targetUserType !== "professional" && targetUserType !== "individual") {
-      return NextResponse.json({ error: "Invalid targetUserType.", requestId }, { status: 400 });
-    }
-
-    if (!email) {
-      return NextResponse.json({ error: "email is required.", requestId }, { status: 400 });
-    }
-
-    if (!isValidEmail(email)) {
-      return NextResponse.json({ error: "Invalid email format.", requestId }, { status: 400 });
-    }
-
-    if (creatorRole === "professional" && targetUserType !== "individual") {
-      return NextResponse.json({ error: `Professional can create only Individual users. [api creatorRole=${creatorRole} target=${targetUserType} creatorId=${creator.id}]`, requestId }, { status: 403 });
-    }
-
-    const tenantId = creator.tenantId;
-    if (!tenantId) {
-      return NextResponse.json({ error: "Creator tenant is missing.", requestId }, { status: 400 });
-    }
-
-    const companyScope = await resolveCompanyScopeForCreator({
-      creatorId: creator.id,
-      creatorRole,
-      creator,
-      tenantId,
-    });
-
-    const associatedCompanyId = companyScope.companyId;
-
-    let associatedProfessionalId: string | null = null;
-
-    if (creatorRole === "company" && targetUserType === "individual" && body.coachProfessionalId?.trim()) {
-      const coachId = body.coachProfessionalId.trim();
-      const coachSnap = await adminDb.getDoc(doc({}, "users", coachId));
-      if (!coachSnap.exists()) {
-        return NextResponse.json({ error: "Selected coach not found.", requestId }, { status: 400 });
+    if (action === "list" || action === "coaches") {
+      if (text(body.scopeId) !== actor.id) return fail("Forbidden.", 403);
+      if (action === "coaches" && membership.userType !== "company") return fail("Forbidden.", 403);
+      let q = admin.from("tenant_memberships").select(`${membershipFields},users!tenant_memberships_user_id_fkey(${fields})`)
+        .eq("tenant_id", tenantId);
+      if (action === "coaches") q = q.eq("user_type", "professional").eq("status", "active");
+      else if (membership.userType === "company") q = q.eq("associated_company_id", actor.id);
+      else q = q.eq("associated_professional_id", actor.id).eq("user_type", "individual");
+      const result = await q;
+      if (result.error) throw result.error;
+      const users: Record<string, unknown>[] = (result.data ?? []).flatMap((raw: Record<string, unknown>) => {
+        const row = raw as unknown as Membership & { users: Profile | null };
+        if (!row.users || row.users.user_type === "superadmin") return [];
+        if (action === "coaches" && row.associated_company_id && row.associated_company_id !== actor.id) return [];
+        if (action === "list" && row.user_type !== "professional" && row.user_type !== "individual") return [];
+        return [managedUser(row.users, row)];
+      });
+      if (action === "list") {
+        let invitations = admin.from("invitations").select("*").eq("tenant_id", tenantId).eq("status", "pending");
+        invitations = membership.userType === "company"
+          ? invitations.eq("associated_company_id", actor.id)
+          : invitations.eq("associated_professional_id", actor.id);
+        const pending = await invitations;
+        if (pending.error) throw pending.error;
+        users.push(...(pending.data ?? []).map(pendingUser));
       }
-      const coach = coachSnap.data() as UserDoc;
-      const coachRole = coach.userType ?? coach.profileType ?? coach.role;
-      if (coachRole !== "professional") {
-        return NextResponse.json({ error: "Selected coach is not a Professional.", requestId }, { status: 400 });
-      }
-      const coachAssociatedCompanyId = String(coach.associatedCompanyId ?? "").trim();
-      if (coach.tenantId !== tenantId) {
-        return NextResponse.json({ error: "Coach must belong to the same tenant.", requestId }, { status: 400 });
-      }
-      if (coachAssociatedCompanyId && coachAssociatedCompanyId !== creator.id) {
-        return NextResponse.json({ error: "Coach must either be independent or belong to the same Company.", requestId }, { status: 400 });
-      }
-      if (coach.status === "inactive") {
-        return NextResponse.json({ error: "Selected coach is inactive.", requestId }, { status: 400 });
-      }
-      associatedProfessionalId = coachId;
+      return NextResponse.json({ users });
     }
+    if (action !== "lookup" && action !== "create") return fail("Invalid action.", 400);
+    const target = text(body.targetUserType);
+    if (target !== "professional" && target !== "individual") return fail("Invalid user type.", 400);
+    if (membership.userType === "professional" && target !== "individual") return fail("Professionals can only manage individuals.", 403);
 
-    if (creatorRole === "professional" && targetUserType === "individual") {
-      associatedProfessionalId = creator.id;
+    let professionalId: string | null = membership.userType === "professional" ? actor.id : null;
+    const coachId = text(body.coachProfessionalId);
+    if (membership.userType === "company" && target === "individual" && coachId) {
+      const coach = await getActiveTenantMembership(coachId, tenantId);
+      if (!coach || coach.userType !== "professional" ||
+          (coach.associatedCompanyId && coach.associatedCompanyId !== actor.id)) {
+        return fail("Selected professional is not available in this studio.", 400);
+      }
+      professionalId = coachId;
     }
-
-    const existingByEmail = await adminDb.getDocs(
-      query(collection({}, "users"), where("email", "==", email), limit(1))
-    );
-
+    const normalizedPhone = phone(body.phoneE164);
     if (action === "lookup") {
-      if (existingByEmail.empty) {
-        return NextResponse.json({ requestId, found: false });
+      if (!normalizedPhone) return fail("Phone number is required.", 400);
+      const result = await admin.from("users").select(fields).eq("phone_e164", normalizedPhone).limit(2);
+      if (result.error) throw result.error;
+      if (result.data?.length !== 1) return NextResponse.json({ found: false });
+      const profile = result.data[0] as Profile;
+      const found = await getActiveTenantMembership(profile.id, tenantId);
+      if (!found || found.userType !== target || profile.user_type === "superadmin" ||
+          (membership.userType === "company" && found.associatedCompanyId !== actor.id) ||
+          (membership.userType === "professional" && found.associatedProfessionalId !== actor.id)) {
+        return NextResponse.json({ found: false });
       }
-
-      const existingRow = existingByEmail.docs[0];
-      const existing = existingRow.data() as UserDoc;
-      const existingRole = existing.userType ?? existing.profileType ?? existing.role;
-
-      if (existingRole !== targetUserType) {
-        return NextResponse.json(
-          { error: "The email belongs to a different user type.", requestId },
-          { status: 409 }
-        );
-      }
-
-      if (existing.tenantId && existing.tenantId !== tenantId) {
-        return NextResponse.json(
-          { error: "This Individual belongs to another tenant and cannot be associated here.", requestId },
-          { status: 409 }
-        );
-      }
-
-      return NextResponse.json({
-        requestId,
-        found: true,
-        operation: "lookup",
-        user: mapUserForResponse(existingRow.id, existing),
-      });
+      return NextResponse.json({ found: true, user: managedUser(profile, {
+        user_id: profile.id, tenant_id: tenantId, user_type: found.userType, status: "active",
+        associated_company_id: found.associatedCompanyId, associated_professional_id: found.associatedProfessionalId,
+        company_name: found.companyName,
+      }) });
     }
 
-    // Prefer linking an existing profile by email before creating a new auth/user record.
-    if (!existingByEmail.empty) {
-      const existingRow = existingByEmail.docs[0];
-      const existing = existingRow.data() as UserDoc;
-      const existingRole = existing.userType ?? existing.profileType ?? existing.role;
-
-      if (existingRole !== targetUserType) {
-        return NextResponse.json(
-          { error: "The email belongs to a different user type.", requestId },
-          { status: 409 }
-        );
-      }
-
-      if (existing.tenantId && existing.tenantId !== tenantId) {
-        return NextResponse.json(
-          { error: "This Individual belongs to another tenant and cannot be associated here.", requestId },
-          { status: 409 }
-        );
-      }
-
-      const updatePayload: Partial<UserDoc> & { updatedAt: unknown } = {
-        tenantId,
-        companyName: companyScope.companyName || creator.companyName || existing.companyName || "",
-        updatedAt: serverTimestamp(),
-        ...(associatedCompanyId ? { associatedCompanyId } : {}),
-      };
-
-      if (targetUserType === "individual") {
-        if (creatorRole === "professional") {
-          updatePayload.associatedProfessionalId = creator.id;
-        } else if (associatedProfessionalId) {
-          updatePayload.associatedProfessionalId = associatedProfessionalId;
+    const email = text(body.email).toLowerCase();
+    const firstName = text(body.firstName);
+    const lastName = text(body.lastName);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail("A valid email is required.", 400);
+    const existing = await admin.from("users").select(fields).eq("email", email).maybeSingle();
+    if (existing.error) throw existing.error;
+    const profile = existing.data as Profile | null;
+    if (profile?.user_type === "superadmin") {
+      return fail("This account cannot be managed.", 409);
+    }
+    if (profile) {
+      const result = await admin.from("tenant_memberships").select(membershipFields)
+        .eq("user_id", profile.id).eq("tenant_id", tenantId).maybeSingle();
+      if (result.error) throw result.error;
+      const found = result.data as Membership | null;
+      if (found) {
+        if (found.status !== "active" || found.user_type !== target) return fail("This studio membership cannot be associated.", 409);
+        if ((found.associated_company_id && found.associated_company_id !== companyId) ||
+            (professionalId && found.associated_professional_id && found.associated_professional_id !== professionalId)) {
+          return fail("This user is already associated with another manager.", 409);
         }
-      }
-
-      if (targetUserType === "professional" && creatorRole !== "company") {
-        return NextResponse.json(
-          { error: "Only Company can associate Professional users.", requestId },
-          { status: 403 }
-        );
-      }
-
-      await adminDb.setDoc(existingRow.ref, updatePayload, { merge: true });
-      const refreshed = (await adminDb.getDoc(existingRow.ref)).data() as UserDoc;
-
-      // Send welcome email for the re-associated user (best-effort).
-      const associatedEmail = String(existing.email ?? "").trim();
-      const associatedName = String(existing.fullName ?? existing.name ?? `${existing.firstName ?? ""} ${existing.lastName ?? ""}`.trim() ?? "").trim();
-      if (associatedEmail) {
-        try {
-          await sendManagedUserWelcomeEmail({
-            tenantId,
-            recipientName: associatedName || associatedEmail,
-            recipientEmail: associatedEmail,
-            metadata: {
-              source: "createScopedAssociated",
-              associatedUserId: existingRow.id,
-              createdByUserId: creator.id,
-            },
-          });
-        } catch {
-          // Email failure must not break the association response.
+        if (membership.userType === "company" && found.associated_professional_id) {
+          const currentProfessional = await getActiveTenantMembership(found.associated_professional_id, tenantId);
+          if (!currentProfessional || currentProfessional.userType !== "professional" ||
+              (currentProfessional.associatedCompanyId && currentProfessional.associatedCompanyId !== actor.id)) {
+            return fail("This user is already associated with another manager.", 409);
+          }
         }
-      }
-
-      return NextResponse.json({
-        requestId,
-        operation: "associated",
-        user: mapUserForResponse(existingRow.id, refreshed),
-      });
-    }
-
-    if (!firstName || !lastName || !email) {
-      return NextResponse.json(
-        { error: "firstName, lastName, and email are required when creating a new user.", requestId },
-        { status: 400 }
-      );
-    }
-
-    if (phoneE164) {
-      const existingByPhone = await adminDb.getDocs(
-        query(collection({}, "users"), where("phoneE164", "==", phoneE164), limit(1))
-      );
-      if (!existingByPhone.empty) {
-        return NextResponse.json({ error: "This phone number is already linked to another user.", requestId }, { status: 409 });
+        const update = {
+          associated_company_id: companyId ?? found.associated_company_id,
+          associated_professional_id: professionalId ?? found.associated_professional_id,
+          company_name: companyName || found.company_name,
+        };
+        let changeQuery = admin.from("tenant_memberships").update(update)
+          .eq("user_id", profile.id).eq("tenant_id", tenantId).eq("status", "active")
+          .eq("user_type", target);
+        changeQuery = found.associated_company_id
+          ? changeQuery.eq("associated_company_id", found.associated_company_id)
+          : changeQuery.is("associated_company_id", null);
+        changeQuery = found.associated_professional_id
+          ? changeQuery.eq("associated_professional_id", found.associated_professional_id)
+          : changeQuery.is("associated_professional_id", null);
+        const changed = await changeQuery.select(membershipFields).maybeSingle();
+        if (changed.error) throw changed.error;
+        if (!changed.data) return fail("The membership changed. Please try again.", 409);
+        return NextResponse.json({ operation: "associated", deliveryStatus: "not_sent", user: managedUser(profile, changed.data as Membership) });
       }
     }
 
-    const fullName = `${firstName} ${lastName}`.trim();
-
-    const newAuth = await ensureAuthUserByEmail({ email, fullName });
-    const newUserId = newAuth.id;
-
-    const payload: UserDoc & {
-      createdByUserId: string;
-      createdByRole: AppUserType;
-      createdAt: unknown;
-      updatedAt: unknown;
-      assignmentEligible: boolean;
-      mandatoryProfileCompleted: boolean;
-      profileCompletionPercent: number;
-    } = {
-      uid: newUserId,
-      userId: newUserId,
-      fullName,
-      firstName,
-      lastName,
-      email,
-      ...(phoneE164 ? { phoneE164, phone: phoneE164 } : {}),
-      userType: targetUserType,
-      profileType: targetUserType,
-      role: targetUserType,
-      status: "active",
-      tenantId,
-      companyName: companyScope.companyName || creator.companyName || "",
-      ...(associatedCompanyId ? { associatedCompanyId } : {}),
-      associatedProfessionalId,
-      createdByUserId: creator.id,
-      createdByRole: creatorRole,
-      assignmentEligible: false,
-      mandatoryProfileCompleted: false,
-      profileCompletionPercent: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    let registrationFreeCoins = 10;
-    try {
-      // Fetch tenant wallet config to get registration coin amount
-      const tenantDocSnap = await adminDb.getDoc(doc({}, "tenants", tenantId));
-      registrationFreeCoins = Math.max(0, Math.floor(tenantDocSnap.data()?.walletConfig?.registrationFreeCoins ?? 10));
-
-      await adminDb.runTransaction({}, async (transaction) => {
-        const userRef = doc({}, "users", newUserId);
-        const walletRef = doc({}, "wallets", newUserId);
-        const walletTxRef = doc(collection({}, "walletTransactions"));
-
-        transaction.set(userRef, payload);
-        transaction.set(walletRef, {
-          userId: newUserId,
-          tenantId,
-          userType: targetUserType,
-          userName: fullName,
-          totalIssuedCoins: registrationFreeCoins,
-          utilizedCoins: 0,
-          availableCoins: registrationFreeCoins,
-          createdBy: creator.id,
-          updatedBy: creator.id,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        transaction.set(walletTxRef, {
-          walletId: newUserId,
-          userId: newUserId,
-          tenantId,
-          userType: targetUserType,
-          userName: fullName,
-          transactionType: "credit",
-          coins: registrationFreeCoins,
-          reason: "Initial wallet issuance",
-          createdBy: creator.id,
-          createdAt: serverTimestamp(),
-        });
-      });
-    } catch (dbError) {
-      if (newAuth.created) {
-        await deleteAuthUser(newUserId).catch(() => undefined);
+    if (!firstName || !lastName) return fail("First name and last name are required.", 400);
+    const pending = await admin.from("invitations").select("*").eq("tenant_id", tenantId)
+      .eq("email", email).eq("status", "pending").limit(1).maybeSingle();
+    if (pending.error) throw pending.error;
+    if (pending.data) {
+      const inv = pending.data;
+      if (inv.user_type !== target || inv.associated_company_id !== companyId ||
+          inv.associated_professional_id !== professionalId) {
+        return fail("A pending invitation already exists in this studio.", 409);
       }
-      throw dbError;
+      return NextResponse.json({ operation: "associated", deliveryStatus: "not_sent", user: pendingUser(inv) });
     }
-
-    try {
-      await sendManagedUserWelcomeEmail({
-        tenantId,
-        recipientName: fullName,
-        recipientEmail: email,
-        metadata: {
-          source: "createScopedManagedUser",
-          createdUserId: newUserId,
-          createdByUserId: creator.id,
-        },
-      });
-
-      if (registrationFreeCoins > 0) {
-        await sendRegistrationBonusIssuedEmail({
-          tenantId,
-          recipientName: fullName,
-          recipientEmail: email,
-          bonusCoins: registrationFreeCoins,
-          metadata: {
-            source: "createScopedManagedUser",
-            createdUserId: newUserId,
-            createdByUserId: creator.id,
-          },
-        });
-      }
-    } catch {
-      // Managed user creation should not fail if email notification fails.
-    }
-
-    return NextResponse.json({
-      requestId,
-      operation: "created",
-      user: {
-        id: newUserId,
-        ...payload,
-      },
-    });
-  } catch (error) {
-    console.error("[users/create-scoped] failed", {
-      requestId,
-      error: toErrorMessage(error),
-    });
-
-    return NextResponse.json(
-      {
-        error: toErrorMessage(error),
-        requestId,
-      },
-      { status: 500 }
-    );
+    const inserted = await admin.from("invitations").insert({
+      tenant_id: tenantId, email, first_name: firstName, last_name: lastName,
+      full_name: `${firstName} ${lastName}`, phone_e164: normalizedPhone || null,
+      user_type: target, status: "pending", associated_company_id: companyId,
+      associated_professional_id: professionalId, company_name: companyName,
+      created_by_user_id: actor.id, created_by_role: membership.userType,
+    }).select("*").single();
+    if (inserted.error) throw inserted.error;
+    let deliveryStatus: InvitationDeliveryStatus = "failed";
+    try { deliveryStatus = await welcome(tenantId, `${firstName} ${lastName}`, email); }
+    catch { console.error("[users/create-scoped] invitation email failed", { requestId }); }
+    return NextResponse.json({ operation: "created", deliveryStatus, user: pendingUser(inserted.data) });
+  } catch {
+    console.error("[users/create-scoped] request failed", { requestId });
+    return fail("Unable to process the managed user request.", 500);
   }
 }

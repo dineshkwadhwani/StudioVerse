@@ -72,7 +72,8 @@ export type EventWriteInput = z.infer<typeof eventWriteSchema>;
 
 export function validateEventBusinessRules(input: EventWriteInput): string[] {
   const issues: string[] = [];
-  const isPublishing = input.status === "published" || input.publicationState === "published";
+  const isPublishing = input.status === "published" || input.publicationState === "published" ||
+    input.publicationState === "pending_publication_review";
   const tenantIds = input.tenantIds && input.tenantIds.length > 0 ? input.tenantIds : [input.tenantId];
 
   if (!input.tenantId.trim()) {
@@ -83,13 +84,8 @@ export function validateEventBusinessRules(input: EventWriteInput): string[] {
     issues.push("At least one tenant is required.");
   }
 
-  // Future extension point for company/professional event ownership.
-  if (input.ownershipScope !== "platform") {
-    issues.push("Only platform-owned Events are supported in this epic.");
-  }
-
-  if (input.ownerEntityId !== null) {
-    issues.push("ownerEntityId must be null for platform-owned Events.");
+  if ((input.ownershipScope === "platform") !== (input.ownerEntityId === null)) {
+    issues.push("Events must have a creator owner unless platform-owned.");
   }
 
   if (isPublishing) {
@@ -130,7 +126,7 @@ export function validateEventBusinessRules(input: EventWriteInput): string[] {
     issues.push("promotionPackageId is required when promotion is approved.");
   }
 
-  if (input.listingStatus === "requested" && !input.listingPackageId) {
+  if (input.listingStatus === "requested" && !input.listingPackageId && input.ownershipScope !== "platform") {
     issues.push("listingPackageId is required when listing approval is requested.");
   }
 

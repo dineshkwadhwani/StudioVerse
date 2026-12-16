@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useTenant } from "@/hooks/useTenant";
 import {
   getAssessmentLaunchPayload,
   saveAssessmentCompletion,
@@ -170,7 +171,7 @@ function buildAnswersForApi(
 
 export default function AssessmentLaunchPage() {
   const params = useParams<{ assignmentId: string }>();
-  const pathname = usePathname();
+  const routeTenantId = useTenant().id;
   const searchParams = useSearchParams();
   const router = useRouter();
   const [launchState, setLaunchState] = useState<LaunchState | null>(null);
@@ -196,7 +197,7 @@ export default function AssessmentLaunchPage() {
     setLoading(true);
     setError("");
 
-    void getAssessmentLaunchPayload(assignmentId)
+    void getAssessmentLaunchPayload(assignmentId, routeTenantId)
       .then((payload) => {
         setLaunchState({
           assignment: payload.assignment,
@@ -219,18 +220,12 @@ export default function AssessmentLaunchPage() {
       .finally(() => {
         setLoading(false);
       });
-  }, [params]);
+  }, [params, routeTenantId]);
 
   const currentQuestion = useMemo(() => {
     if (!launchState) return null;
     return launchState.questions[currentIndex] ?? null;
   }, [currentIndex, launchState]);
-
-  // answeredCount used by SingleChoiceQuiz internally — kept here only for the null guard below
-  const routeTenantId = useMemo(() => {
-    const segment = pathname.split("/")[1];
-    return segment || "coaching-studio";
-  }, [pathname]);
 
   const backDestination = useMemo(() => {
     const target = (searchParams.get("returnTo") || "").trim().toLowerCase();
@@ -436,7 +431,7 @@ export default function AssessmentLaunchPage() {
   }
 
   if (error && !launchState) {
-    const fallbackPath = `/${routeTenantId || "coaching-studio"}/my-activities`;
+    const fallbackPath = `/${routeTenantId}/my-activities`;
     return (
       <main style={{ minHeight: "100vh", padding: 24, background: "#f4f9ff", color: "#19334d" }}>
         <section style={{ maxWidth: 780, margin: "0 auto", background: "#fff", border: "1px solid #d7e8f8", borderRadius: 14, padding: 18 }}>

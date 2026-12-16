@@ -3,6 +3,7 @@ import { adminDb } from "@/server/db";
 import { doc, increment, serverTimestamp, collection } from "@/lib/db/firestore";
 import type { Transaction } from "@/lib/db/firestore";
 import { FnError } from "@/server/functions/types";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
 
 const WALLET_ID_SEPARATOR = "::";
 
@@ -54,7 +55,11 @@ export async function resolveWalletInTransaction(args: {
   const [scopedSnap, legacySnap] = await Promise.all([args.tx.get(scopedRef), args.tx.get(legacyRef)]);
 
   if (scopedSnap.exists()) {
-    return { id: scopedSnap.id, ref: scopedRef, data: scopedSnap.data() as WalletData };
+    const data = scopedSnap.data() as WalletData;
+    if (data.userId !== args.userId || data.tenantId !== args.tenantId) {
+      throw new FnError("failed-precondition", "Wallet does not match the requested studio and user.");
+    }
+    return { id: scopedSnap.id, ref: scopedRef, data };
   }
   if (legacySnap.exists()) {
     const legacyData = legacySnap.data() as WalletData;
@@ -92,7 +97,7 @@ export function resolveLeadFee(cfg: TenantLeadConfig, leadKind: LeadKind): numbe
 // Association rule: when a Coach/Company is searching, users with non-null
 // associatedProfessionalId or associatedCompanyId are off-limits (already
 // owned by another coach/company). Individuals searching are unaffected.
-export function isUserAssociated(userData: Record<string, unknown> | undefined): boolean {
+export function isUserAssociated(userData: { associatedProfessionalId?: string | null; associatedCompanyId?: string | null } | undefined): boolean {
   if (!userData) return false;
   const ap = String(userData.associatedProfessionalId ?? "").trim();
   const ac = String(userData.associatedCompanyId ?? "").trim();
@@ -162,20 +167,20 @@ export type ResolvedActor = {
   email: string;
 };
 
-export async function resolveActor(uid: string): Promise<ResolvedActor> {
-  const snap = await adminDb.getDoc(doc({}, "users", uid));
+export async function resolveActor(uid: string, tenantId: string): Promise<ResolvedActor> {
+  const [snap, membership] = await Promise.all([
+    adminDb.getDoc(doc({}, "users", uid)),
+    getActiveTenantMembership(uid, tenantId),
+  ]);
   if (!snap.exists()) throw new FnError("not-found", "Actor profile not found.");
+  if (!membership) throw new FnError("permission-denied", "An active studio membership is required.");
   const data = snap.data() as Record<string, unknown>;
-  const userType = String(data.userType ?? "").trim();
-  if (userType !== "company" && userType !== "professional" && userType !== "individual") {
-    throw new FnError("permission-denied", "Actor user type is not allowed.");
-  }
   return {
     uid,
-    userType: userType as ActorUserType,
-    tenantId: String(data.tenantId ?? "").trim(),
-    associatedCompanyId: String(data.associatedCompanyId ?? "").trim() || undefined,
-    associatedProfessionalId: String(data.associatedProfessionalId ?? "").trim() || undefined,
+    userType: membership.userType,
+    tenantId,
+    associatedCompanyId: membership.associatedCompanyId ?? undefined,
+    associatedProfessionalId: membership.associatedProfessionalId ?? undefined,
     fullName: String(data.fullName ?? data.name ?? "User").trim(),
     email: String(data.email ?? "").trim(),
   };

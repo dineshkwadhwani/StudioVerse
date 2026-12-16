@@ -39,6 +39,7 @@ type ProgramFormProps = {
   busy: boolean;
   uploadBusy: boolean;
   editing: boolean;
+  lockPlacement?: boolean;
   thumbnailName: string | null;
   promotionPackages: PromotionPackageRecord[];
   promotionPackagesLoading: boolean;
@@ -64,6 +65,7 @@ export default function ProgramForm({
   busy,
   uploadBusy,
   editing,
+  lockPlacement = false,
   thumbnailName,
   promotionPackages,
   promotionPackagesLoading,
@@ -317,7 +319,7 @@ export default function ProgramForm({
                   onChange("listingStatus", "none");
                 }
               }}
-              disabled={busy}
+              disabled={busy || lockPlacement}
             >
               <option value="public">{PROGRAM_VISIBILITY_LABELS.public}</option>
               <option value="private">{PROGRAM_VISIBILITY_LABELS.private}</option>
@@ -516,7 +518,7 @@ export default function ProgramForm({
                   value={value.creditsRequired}
                   onChange={(event) => onChange("creditsRequired", event.target.value)}
                   inputMode="numeric"
-                  disabled={busy}
+                  disabled={busy || lockPlacement}
                 />
                 {errors.creditsRequired ? <p className={styles.error}>{errors.creditsRequired}</p> : null}
               </div>
@@ -654,7 +656,7 @@ export default function ProgramForm({
                       onChange("listingStatus", "none");
                     }
                   }}
-                  disabled={busy}
+                  disabled={busy || (lockPlacement && (value.visibility === "public" || value.listingStatus !== "none"))}
                 />
                 Publish now
               </label>
@@ -675,7 +677,7 @@ export default function ProgramForm({
                   className={`${styles.select} ${errors.listingPackageId ? styles.inputError : ""}`}
                   value={value.listingPackageId}
                   onChange={(event) => onChange("listingPackageId", event.target.value)}
-                  disabled={busy || listingPackagesLoading || !value.tenantId}
+                  disabled={busy || lockPlacement || listingPackagesLoading || !value.tenantId}
                 >
                   <option value="">
                     {value.tenantId ? "Select listing package" : "Select tenant first"}
@@ -698,7 +700,7 @@ export default function ProgramForm({
             ) : null}
           </fieldset>
 
-          <fieldset style={{ border: "1px solid #c6dcea", borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
+          <fieldset disabled={lockPlacement} style={{ border: "1px solid #c6dcea", borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
             <legend style={{ fontWeight: 700, padding: "0 6px" }}>Promotion</legend>
 
             <div className={styles.actions} style={{ alignItems: "center", marginBottom: 12 }}>

@@ -1,5 +1,6 @@
 import "server-only";
 import { adminDb } from "@/server/db";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
 import {
   doc,
   serverTimestamp,
@@ -36,13 +37,6 @@ export function getTenantOpeningCoins(tenantData: DocumentData | undefined): num
 export const getTopupChunk = (openingCoins: number): number =>
   Math.max(1, Math.floor(openingCoins || DEFAULT_TREASURY_OPENING_COINS));
 
-function normalizeUserType(value: unknown): WalletUserType {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  return normalized === "company" || normalized === "professional" || normalized === "superadmin"
-    ? normalized
-    : "individual";
-}
-
 const displayName = (data: DocumentData | undefined, fallback: string): string =>
   String(data?.fullName ?? data?.name ?? fallback).trim() || fallback;
 
@@ -61,21 +55,26 @@ export async function resolveEarningsRecipientForUser(args: {
   const userId = args.userId.trim();
   if (!userId) throw new Error("userId is required to resolve earnings recipient.");
 
-  const source = await adminDb.getDoc(doc({}, "users", userId));
+  const [source, membership] = await Promise.all([
+    adminDb.getDoc(doc({}, "users", userId)),
+    getActiveTenantMembership(userId, args.tenantId),
+  ]);
+  if (!source.exists() || !membership) throw new Error("User does not have an active membership in this studio.");
   const data = source.data();
-  const userType = normalizeUserType(data?.userType);
+  const userType = membership.userType;
   const name = displayName(data, args.fallbackName ?? "User");
-  const companyId = String(data?.associatedCompanyId ?? "").trim();
-  const sourceTenant = String(data?.tenantId ?? "").trim();
-  if (sourceTenant && sourceTenant !== args.tenantId) throw new Error("User does not belong to the requested tenant.");
+  const companyId = membership.associatedCompanyId?.trim();
 
   if (userType === "professional" && companyId) {
-    const company = await adminDb.getDoc(doc({}, "users", companyId));
+    const [company, companyMembership] = await Promise.all([
+      adminDb.getDoc(doc({}, "users", companyId)),
+      getActiveTenantMembership(companyId, args.tenantId),
+    ]);
     const companyData = company.data();
-    const companyTenant = String(companyData?.tenantId ?? "").trim();
-    if (company.exists() && (!companyTenant || companyTenant === args.tenantId)) {
-      return { walletUserId: companyId, walletUserType: "company", walletUserName: displayName(companyData, name) };
+    if (!company.exists() || companyMembership?.userType !== "company") {
+      throw new Error("Associated company does not have an active membership in this studio.");
     }
+    return { walletUserId: companyId, walletUserType: "company", walletUserName: displayName(companyData, name) };
   }
   return { walletUserId: userId, walletUserType: userType, walletUserName: name };
 }
@@ -87,12 +86,22 @@ export async function resolveWalletInTransaction(tx: Transaction, userId: string
   const scopedId = buildWalletId(userId, tenantId);
   const scopedRef = doc({}, "wallets", scopedId);
   const scopedSnap = await tx.get(scopedRef);
-  if (scopedSnap.exists()) return { id: scopedId, ref: scopedRef, data: scopedSnap.data() ?? {}, exists: true };
+  if (scopedSnap.exists()) {
+    const data = scopedSnap.data() ?? {};
+    if (String(data.tenantId ?? "") !== tenantId || String(data.userId ?? "") !== userId) {
+      throw new Error("Wallet does not match the requested user and studio.");
+    }
+    return { id: scopedId, ref: scopedRef, data, exists: true };
+  }
 
   const legacyRef = doc({}, "wallets", userId);
   const legacySnap = await tx.get(legacyRef);
   if (legacySnap.exists() && String(legacySnap.data()?.tenantId ?? "") === tenantId) {
-    return { id: userId, ref: legacyRef, data: legacySnap.data() ?? {}, exists: true };
+    const data = legacySnap.data() ?? {};
+    if (data.userId && String(data.userId) !== userId) {
+      return { id: scopedId, ref: scopedRef, data: {}, exists: false };
+    }
+    return { id: userId, ref: legacyRef, data, exists: true };
   }
   return { id: scopedId, ref: scopedRef, data: {}, exists: false };
 }
@@ -115,10 +124,25 @@ export type TreasuryGrant = {
 /** Credits the recipient wallet and debits the tenant treasury (auto-topping it up when short), within one transaction. */
 export async function grantFromTreasury(tx: Transaction, grant: TreasuryGrant): Promise<void> {
   const { tenantId, recipient, wallet, coins, actorId } = grant;
+  if (!tenantId.trim() || !recipient.walletUserId.trim() || !Number.isFinite(coins) || coins <= 0) {
+    throw new Error("A valid studio, recipient, and positive coin amount are required.");
+  }
+  if (
+    (wallet.exists &&
+      (String(wallet.data.tenantId ?? "") !== tenantId ||
+        (wallet.data.userId && String(wallet.data.userId) !== recipient.walletUserId) ||
+        (!wallet.data.userId && wallet.id !== recipient.walletUserId))) ||
+    (wallet.id !== buildWalletId(recipient.walletUserId, tenantId) && wallet.id !== recipient.walletUserId)
+  ) {
+    throw new Error("Wallet does not match the requested recipient and studio.");
+  }
   const treasuryId = buildTenantTreasuryWalletId(tenantId);
   const treasuryRef = doc({}, "wallets", treasuryId);
   const treasurySnap = await tx.get(treasuryRef);
   const treasury = treasurySnap.data() ?? {};
+  if (treasurySnap.exists() && String(treasury.tenantId ?? "") !== tenantId) {
+    throw new Error("Treasury wallet does not match the requested studio.");
+  }
 
   let available = Number(treasury.availableCoins ?? (treasurySnap.exists() ? 0 : grant.openingCoins));
   let issued = Number(treasury.totalIssuedCoins ?? (treasurySnap.exists() ? 0 : grant.openingCoins));

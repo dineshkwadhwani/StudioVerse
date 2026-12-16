@@ -34,7 +34,7 @@ export class FnError extends Error {
 export type FnCaller = {
   uid: string;
   email: string | null;
-  /** Row from `users`; null when the account has no profile yet. */
+  /** Shared identity with the role and associations for the requested studio. */
   profile: {
     id: string;
     tenantId: string;

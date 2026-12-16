@@ -19,9 +19,11 @@ import {
   validateEventThumbnailFile,
 } from "@/services/events.service";
 import {
+  approveEventPromotionRequest,
   chargePromotionRequestOnSubmission,
   denyEventPromotionRequest,
 } from "@/services/programPromotionRequests.service";
+import { approveListingRequest } from "@/services/listingRequests.service";
 import { listActivePromotionPackagesForTenant } from "@/services/promotionPackages.service";
 import { listActiveListingPackagesForTenant } from "@/services/listingPackages.service";
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
@@ -478,11 +480,15 @@ export default function EventsSection({
       };
       console.log("[EventsSection] Save event - Category debug:", JSON.stringify(debugInfo, null, 2));
       
+      const approveListing = !isExisting && isSuperAdmin && payload.listingStatus === "approved";
+      const approvePromotion = !isExisting && isSuperAdmin && payload.promotionStatus === "promoted";
       const savePayload = {
         ...payload,
         categoryName,
         subCategoryName,
         topicIds: formValues.topicIds ?? [],
+        ...(approveListing ? { listingStatus: "requested" as const, status: "draft" as const, publicationState: "pending_publication_review" as const } : {}),
+        ...(approvePromotion ? { promoted: false, promotionStatus: "requested" as const } : {}),
       };
       console.log("[EventsSection] Payload being sent to saveEvent:", JSON.stringify(savePayload, (k, v) => typeof v === 'object' ? '[object]' : v, 2));
       
@@ -491,6 +497,17 @@ export default function EventsSection({
         mode,
         isExisting,
       );
+
+      if (approveListing || approvePromotion) {
+        setFormValues(nextFormValues);
+        const operatorId = auth.currentUser?.uid ?? "";
+        try {
+          if (approveListing) await approveListingRequest({ resourceType: "event", id: nextId, operatorId });
+          if (approvePromotion) await approveEventPromotionRequest({ eventId: nextId, operatorId });
+        } catch {
+          throw new Error("Event was saved, but placement approval failed. Use the approval queue to retry.");
+        }
+      }
 
       if (payload.promotionStatus === "requested" && nextId) {
         const operatorId = auth.currentUser?.uid ?? "system";

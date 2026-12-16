@@ -1,7 +1,10 @@
 import "server-only";
 import { adminDb } from "@/server/db";
+import { computeProfileCompletion } from "@/lib/profile/completion";
+import type { ProfileUserType } from "@/types/profile";
 import { collection, doc, query, serverTimestamp, where } from "@/lib/db/firestore";
 import { FnError, str, type FnCaller, type FnHandler } from "@/server/functions/types";
+import { getActiveTenantMembership } from "@/server/tenant-membership";
 import {
   buildTenantTreasuryWalletId,
   getTenantOpeningCoins,
@@ -14,12 +17,31 @@ import {
 } from "./treasury";
 
 const PROFILE_COMPLETION_REWARD_COINS = 5;
-const WALLET_USER_TYPES = new Set(["company", "professional", "individual"]);
+
+function configuredCoins(value: unknown, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : fallback;
+}
 
 function assertSelfOrSuperadmin(caller: FnCaller, targetUserId: string, action: string): void {
-  if (caller.uid === targetUserId) return;
+  if (
+    caller.uid === targetUserId &&
+    caller.profile &&
+    caller.profile.userType !== "superadmin"
+  ) return;
   if (caller.profile?.userType !== "superadmin" || caller.profile.status !== "active") {
     throw new FnError("permission-denied", `Only the user or an active superadmin can issue ${action}.`);
+  }
+}
+
+async function activeMembershipForWallet(userId: string, tenantId: string) {
+  try {
+    return await getActiveTenantMembership(userId, tenantId);
+  } catch (error) {
+    throw new FnError(
+      "failed-precondition",
+      error instanceof Error ? error.message : "Could not verify studio membership.",
+    );
   }
 }
 
@@ -34,12 +56,18 @@ async function loadTarget(data: Record<string, unknown>, caller: FnCaller, actio
     adminDb.getDoc(doc({}, "tenants", tenantId)),
   ]);
   if (!userSnap.exists()) throw new FnError("not-found", "User profile not found.");
+  if (!tenantSnap.exists()) throw new FnError("not-found", "Studio not found.");
   const user = userSnap.data() ?? {};
-  const userType = str(user.userType);
-  const eligible = WALLET_USER_TYPES.has(userType);
-  if (eligible && str(user.tenantId) !== tenantId) {
-    throw new FnError("failed-precondition", "User does not belong to the requested tenant.");
+  const isSuperadmin = str(user.userType) === "superadmin";
+  if (isSuperadmin && str(user.status) !== "active") {
+    throw new FnError("failed-precondition", "User profile is inactive.");
   }
+  const membership = isSuperadmin ? null : await activeMembershipForWallet(userId, tenantId);
+  if (!isSuperadmin && !membership) {
+    throw new FnError("failed-precondition", "User does not have an active membership in this studio.");
+  }
+  const userType = membership?.userType ?? "superadmin";
+  const eligible = membership !== null;
   return {
     userId,
     tenantId,
@@ -55,7 +83,7 @@ export const issueRegistrationBonus: FnHandler = async (data, caller) => {
   const t = await loadTarget(data, caller, "registration bonus");
   if (!t.eligible) return { status: "skipped", reason: "wallet-ineligible-user-type" };
 
-  const coins = Math.max(0, Math.floor(Number(t.tenant.walletConfig?.registrationFreeCoins ?? 10)));
+  const coins = configuredCoins(t.tenant.walletConfig?.registrationFreeCoins, 10);
   if (coins <= 0) return { status: "skipped", reason: "no-registration-bonus" };
   const openingCoins = getTenantOpeningCoins(t.tenant);
 
@@ -91,8 +119,8 @@ export const issueProfileCompletionReward: FnHandler = async (data, caller) => {
   const t = await loadTarget(data, caller, "profile completion reward");
   if (!t.eligible) return { status: "skipped", reason: "wallet-ineligible-user-type", rewardCoins: 0 };
 
-  const percent = Number(t.user.profileCompletionPercent ?? 0);
-  if (!Number.isFinite(percent) || percent < 100) {
+  const completion = computeProfileCompletion(t.user, t.userType as ProfileUserType);
+  if (completion.profileCompletionPercent < 100) {
     return { status: "skipped", reason: "profile-not-complete", rewardCoins: 0 };
   }
   const openingCoins = getTenantOpeningCoins(t.tenant);
@@ -197,36 +225,51 @@ const normalizePhone = (value: string): string => {
 
 export const processReferralJoinWithTreasury: FnHandler = async (data, caller) => {
   const userId = str(data.userId);
-  const fullName = str(data.fullName) || "User";
   const tenantId = str(data.tenantId);
-  const userType = str(data.userType);
-  const email = str(data.email).toLowerCase();
-  const phone = normalizePhone(str(data.phoneE164));
 
-  if (!userId || !tenantId || !["professional", "individual", "company"].includes(userType)) {
-    throw new FnError("invalid-argument", "userId, tenantId, and a valid userType are required.");
+  if (!userId || !tenantId) {
+    throw new FnError("invalid-argument", "userId and tenantId are required.");
   }
+
+  const [joinedUserSnap, joinedMembership] = await Promise.all([
+    adminDb.getDoc(doc({}, "users", userId)),
+    activeMembershipForWallet(userId, tenantId),
+  ]);
+  if (!joinedUserSnap.exists() || !joinedMembership) {
+    throw new FnError("failed-precondition", "Joining user does not have an active membership in this studio.");
+  }
+  const joinedUser = joinedUserSnap.data() ?? {};
+  const fullName = str(joinedUser.fullName ?? joinedUser.name) || "User";
+  const email = str(joinedUser.email).toLowerCase();
+  const rawPhone = str(joinedUser.phoneE164 ?? joinedUser.phone);
+  const phone = rawPhone ? normalizePhone(rawPhone) : "";
 
   const profile = caller.profile;
   const isSelf = caller.uid === userId;
-  const privileged =
-    profile?.status === "active" &&
-    (profile.userType === "superadmin" ||
-      ((profile.userType === "company" || profile.userType === "professional") && profile.tenantId === tenantId));
+  const privilegedSuperadmin = profile?.userType === "superadmin" && profile.status === "active";
+  const actorMembership = profile && profile.userType !== "superadmin"
+    ? await activeMembershipForWallet(caller.uid, tenantId)
+    : null;
+  const privilegedStudioActor = actorMembership !== null &&
+    (actorMembership.userType === "company" || actorMembership.userType === "professional");
+  const privileged = privilegedSuperadmin || privilegedStudioActor;
   if (!isSelf && !privileged) {
     throw new FnError(
       "permission-denied",
       "Only the joining user, tenant Company/Professional, or active SuperAdmin can process referral joins.",
     );
   }
+  if (isSelf && !profile) {
+    throw new FnError("permission-denied", "An authenticated profile is required to process a referral join.");
+  }
 
   const open = (rows: { data(): Record<string, unknown> | undefined }[]) =>
     rows.filter((row) => ["referred", "reminded"].includes(str(row.data()?.status)));
 
   // Match by phone first, then email; referral type is ignored since the referrer can't know it.
-  let matches = open(
+  let matches = phone ? open(
     (await adminDb.getDocs(query(collection({}, "referrals"), where("tenantId", "==", tenantId), where("referredPhone", "==", phone)))).docs,
-  ) as Awaited<ReturnType<typeof adminDb.getDocs>>["docs"];
+  ) as Awaited<ReturnType<typeof adminDb.getDocs>>["docs"] : [];
   if (matches.length === 0 && email) {
     matches = open(
       (await adminDb.getDocs(query(collection({}, "referrals"), where("tenantId", "==", tenantId), where("referredEmail", "==", email)))).docs,
@@ -242,6 +285,7 @@ export const processReferralJoinWithTreasury: FnHandler = async (data, caller) =
   const referrerUserId = str(referral.data().referrerUserId);
   const referrerName = str(referral.data().referrerName) || "Referrer";
   if (!referrerUserId) throw new FnError("failed-precondition", "Referral has no referrer user id.");
+  if (referrerUserId === userId) throw new FnError("failed-precondition", "Self-referrals are not eligible for rewards.");
 
   let recipient: EarningsRecipient;
   try {
@@ -251,12 +295,12 @@ export const processReferralJoinWithTreasury: FnHandler = async (data, caller) =
   }
 
   const tenant = (await adminDb.getDoc(doc({}, "tenants", tenantId))).data() ?? {};
-  const joinReward = Math.max(0, Math.floor(Number(tenant.walletConfig?.referralFreeCoins ?? 5)));
+  const joinReward = configuredCoins(tenant.walletConfig?.referralFreeCoins, 5);
   const openingCoins = getTenantOpeningCoins(tenant);
 
   await adminDb.runTransaction({}, async (tx) => {
     const live = await tx.get(referral.ref);
-    if (!live.exists() || str(live.data()?.status) === "joined") return;
+    if (!live.exists() || !["referred", "reminded"].includes(str(live.data()?.status))) return;
 
     if (joinReward > 0) {
       const wallet = await resolveWalletInTransaction(tx, recipient.walletUserId, tenantId);

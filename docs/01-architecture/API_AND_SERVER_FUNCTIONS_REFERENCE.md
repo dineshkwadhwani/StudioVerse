@@ -28,13 +28,21 @@ Helpers: `requireCaller`, `requireSuperadmin` (active superadmin), `str`. Valida
 | Function | Auth | Purpose |
 |---|---|---|
 | `issueRegistrationBonus` | self or active superadmin | One-time welcome coins (`walletConfig.registrationFreeCoins`, default 10) for company/professional/individual, debited from the tenant treasury (auto top-up). Idempotent (`already-credited`). |
-| `issueProfileCompletionReward` | self or superadmin | 5 coins once when `profileCompletionPercent` ≥ 100 (source `profile-completion`). |
+| `issueProfileCompletionReward` | self or active superadmin | 5 coins once per studio after recomputing shared profile fields for the selected active membership role. Stored completion percentages/flags are not trusted. |
+| `initializeMemberWallet` | self or active superadmin | Initialize an active studio member's scoped wallet at zero; never accepts a starting balance. |
+| `allocateMemberCoins` | active superadmin | Manual allocation to an active studio member; requires positive whole credits and a retry-stable `operationId`. |
+| `submitMemberCoinRequest`, `decideMemberCoinRequest` | associated professional / company or active superadmin | Validate current studio memberships/association; atomically transfer credits, write ledgers and decide a pending request. |
+| `submitMemberCashout`, `decideMemberCashout` | eligible studio member / active superadmin | Server-configured pricing, redeemable balance checks, atomic debit/request or linked-debit refund. Approval still queues a placeholder payout, not an actual disbursement. |
+| `createMemberAssignment`, `createMemberCohortAssignment` | active studio member / company or professional | Read authoritative activity pricing; validate active assignee memberships; atomically create assignments, charge the payer and write ledger metadata. Recommendations do not debit. |
+| `manageResourcePlacement` | creator (submit) / active superadmin (decisions) | Atomic promotion charge/approval/refund or listing charge/publication. Validates package studio/type and linked original debit; creators may cancel only their own uncharged pending promotion. |
+| `submitMemberBotHero`, `decideMemberBotHero` | studio professional / active superadmin | Derive profile/package data server-side; charge/refund atomically; serialize studio schedule approvals to reject overlaps. |
+| `createMemberDevelopmentPlan`, `updateMemberDevelopmentPlan` | subject or currently associated studio company/professional | Atomic draft creation with server-priced free-plan quota; trusted objectives/items/status updates cannot create plans or change charged plan identities. |
 | `backfillTenantTreasuryWallets` | active superadmin | Create missing `treasury::<tenant>` wallets (optional `tenantId`) with the opening balance. |
 | `processReferralJoinWithTreasury` | joiner, same-tenant company/professional, or superadmin | Match an open referral (`referred`/`reminded`) by phone then email, pay `referralFreeCoins` (default 5) to the referrer (or their company), mark `joined`. |
 | `unlockLead` | same-tenant actor | Pay the configured lead fee (`lead_config`) to unlock contacting a user; credits treasury; writes `lead_unlocks`. Results: unlocked / already-unlocked / free. |
 | `unlockMessage` | message receiver | Unlock a locked intro message for the individual lead fee. |
 | `sendIntroMessage` | same-tenant sender | Send a templated intro message (`coach_company_t1/t2`, `individual_t1`); duplicates return `duplicate`; blocked for already-associated users (except individuals). |
-| `createProgram`, `updateProgram` | active superadmin/company/professional | Validated program write; `tenantId`, `ownershipScope`, `ownerEntityId` immutable on update; audit log entry. |
+| `createProgram`, `updateProgram` | active superadmin or same-tenant company/professional | Validated program write; `tenantId`, `ownershipScope`, `ownerEntityId` immutable on update; audit log entry. |
 | `createEvent`, `updateEvent` | same | Same for events. |
 | `createAssessment`, `updateAssessment` | active superadmin | Validated assessment write (questions, scoring, report config). |
 | `seedLanguages` | superadmin | 30 default languages for `{tenantId}`. |
@@ -42,6 +50,8 @@ Helpers: `requireCaller`, `requireSuperadmin` (active superadmin), `str`. Valida
 | `seedEarningPackages`, `seedCreditPackages`, `seedPromotionPackages`, `seedListingPackages`, `seedBotPackages`, `seedLeadPackages` | superadmin | Default package rows of each type for `{tenantId}`. |
 
 Wallet ids: `{tenant}::{user}` (scoped) and `treasury::{tenant}`.
+
+Financial services call these trusted handlers rather than writing wallets or ledgers from the browser. Rollout requires the matching deny-write RLS, optimistic transaction-version and accounting-trigger migrations; adding handlers alone does not close direct database bypasses. Retry keys must be reused for a retry of the same logical operation.
 
 ## 3. API routes
 
@@ -55,7 +65,7 @@ Auth legend: **Session** = valid Supabase session; **SA** = active superadmin; *
 | `/api/admin/taxonomy` | GET/POST | SA | Download the Excel template, check whether tenant taxonomy reset is allowed, and import/reset a workbook for exactly one tenant. Reset is blocked when tenant-linked resources reference taxonomy. |
 | `/api/admin/tenants/ensure-treasury` | POST | SA | Create the tenant treasury wallet with `openingCoins`. |
 | `/api/admin/users/create-superadmin` | POST | SA | Create auth user + superadmin profile (`tenant_id platform`); claims pending invitation. |
-| `/api/users/create-scoped` | POST | Session (company/professional) | `lookup`/`create` managed users. Professionals create individuals only; company can create professionals/individuals. Creates auth user, profile, wallet and welcome coins; sends Resend email; rolls back auth user on failure. |
+| `/api/users/create-scoped` | POST | Active studio membership | Resolves scoped users, associates existing members or creates pending invitations. Create responses include `deliveryStatus`: `sent` (accepted by provider), `blocked`, `failed`, or `not_sent` (no email attempted). A pending invitation is retained if delivery fails; reusing it does not resend email. |
 | `/api/cron/notifications` | GET | `Bearer CRON_SECRET` | Runs expiry reminder jobs (bot hero, promotion, listing; 3 and 1 day windows) with dedupe markers and Resend email. `maxDuration` 300. Scheduled in `vercel.json` at `0 2 * * *` UTC. |
 | `/api/public-profile/[tenantId]/[profileId]` | GET | None (public by design) | Public subset of a profile when UUID/tenant match. |
 | `/api/mail/send` | POST | None | Send an email through Resend. |
@@ -77,5 +87,4 @@ Razorpay credentials resolve per tenant/mode in `src/lib/payments/razorpay.ts` (
 - `mail/send`, payment routes, AI routes and `api/test/*` have no auth check; anyone can call them (cost/abuse, arbitrary mail). Recommend session checks, or disabling `api/test/*` in production.
 - `test/resend` echoes the first 8 characters of the API key in its debug output.
 - Rate limiting (`src/lib/rate-limit.ts`) is an in-memory per-IP map, per server instance only.
-- `/api/admin/tenants/ensure-treasury` and `create-scoped` write wallets using the legacy id format in `create-scoped` (`wallet id = userId`) while functions use `{tenant}::{user}`.
 - `bot/referral` PATCH does not verify ownership of the referral.

@@ -29,7 +29,7 @@ import {
 } from "@/services/search.service";
 import { createAssignment } from "@/services/assignment.service";
 import { getTenantCompetencyFrameworkDetails } from "@/services/tenant-competency.service";
-import { debitWalletCredits, getWalletForUserContext } from "@/services/wallet.service";
+import { getWalletForUserContext } from "@/services/wallet.service";
 import type { AssignmentStatus } from "@/types/assignment";
 import type { CategoryRecord, SubCategoryRecord, TopicRecord } from "@/types/category";
 import type { CompetencyLevelOption } from "@/types/competency";
@@ -581,8 +581,9 @@ export default function DevelopmentPlansPage({
           throw new Error("Unable to resolve your profile.");
         }
 
-        const actorRecord = await getUserById(profile.userId || firebaseUser.uid);
-        const resolvedRole = normalizeRole(actorRecord?.userType ?? profile.userType);
+        const actorRecord = await getUserById(profile.userId || firebaseUser.uid, tenantConfig.id);
+        if (!actorRecord) throw new Error("Unable to resolve your studio membership.");
+        const resolvedRole = normalizeRole(actorRecord.userType);
 
         const nextViewer: ViewerState = {
           userId: firebaseUser.uid,
@@ -628,6 +629,7 @@ export default function DevelopmentPlansPage({
           setPlans(rows);
         } else if (resolvedRole === "professional" && actorRecord) {
           const managed = await listManagedUsersForProfessional({
+            tenantId: tenantConfig.id,
             professionalId: actorRecord.id,
           });
           const managedIndividuals = managed.map(mapManagedUserToSubject);
@@ -887,31 +889,6 @@ export default function DevelopmentPlansPage({
     try {
       const subject = selectedDraftSubject ?? mapProfileToSubject(viewerProfile, viewer.userId);
 
-      if (newPlanCharge > 0) {
-        const wallet = await getWalletForUserContext(
-          actorLookupIds.length > 0 ? actorLookupIds : [viewer.userId, viewerProfile.id, viewerProfile.userId],
-          tenantConfig.id,
-        );
-
-        if (!wallet) {
-          throw new Error("Wallet not found for this tenant.");
-        }
-
-        if (wallet.availableCoins < newPlanCharge) {
-          throw new Error(`Not enough credits to create this plan. Required: ${newPlanCharge}, Available: ${wallet.availableCoins}.`);
-        }
-
-        await debitWalletCredits({
-          tenantId: tenantConfig.id,
-          userId: viewer.userId,
-          lookupUserIds: actorLookupIds,
-          credits: newPlanCharge,
-          reason: `Development plan access: ${draft.planName}`,
-          source: "development-plan",
-          createdBy: viewer.userId,
-        });
-      }
-
       const saved = await saveDevelopmentPlanDraft({
         tenantId: tenantConfig.id,
         planName: draft.planName,
@@ -931,7 +908,8 @@ export default function DevelopmentPlansPage({
       setShowNewPlanForm(false);
       setShowRecommendations(false);
       setActiveTab("plan");
-      setMessage(`Plan "${saved.planName}" created for ${subject.fullName}.${newPlanCharge > 0 ? ` ${newPlanCharge} plan credits used.` : ""}`);
+      const charged = saved.coinsDeducted ?? 0;
+      setMessage(`Plan "${saved.planName}" created for ${subject.fullName}.${charged > 0 ? ` ${charged} plan credits used.` : ""}`);
       setDraft((prev) => ({ ...prev, planName: "", priority: "medium" }));
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Failed to create the development plan.");

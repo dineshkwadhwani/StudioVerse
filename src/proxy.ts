@@ -94,7 +94,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   let finalize: <T extends NextResponse>(response: T) => T = (response) => response;
 
   if (protectedRoute) {
-    const { role, applyCookies } = await resolveProxyAuth(request);
+    const { role, applyCookies } = await resolveProxyAuth(request, protectedRoute.tenantId);
 
     if (!role) {
       return applyCookies(redirectTo(request, `/${protectedRoute.tenantId}/auth`));

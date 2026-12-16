@@ -1,36 +1,13 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  runTransaction,
-  serverTimestamp,
-  query,
-  where,
-  addDoc,
-  updateDoc,
-  limit,
-  type QuerySnapshot,
-  type QueryDocumentSnapshot,
-} from "@/lib/db/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, where } from "@/lib/db/firestore";
 import { httpsCallable } from "@/lib/db/functions";
-import { db } from "@/services/firebase";
-import { sendAdminAlertToMasterSuperadmin, sendNotificationToUser, sendNotificationEmail } from "@/services/notification.service";
-import { functions } from "@/services/firebase";
-import { isRedeemableSource, PROFILE_COMPLETION_REWARD_COINS, type WalletTransactionSource } from "@/constants/wallet";
-import type {
-  AssignCoinsInput,
-  WalletRecord,
-  WalletSummary,
-  WalletTransactionRecord,
-  WalletUserType,
-} from "@/types/wallet";
-import type {
-  CoinRequest,
-  CoinRequestFormValues,
-} from "@/types/coinRequest";
-import type { CashoutConfig, CashoutRequest } from "@/types/cashoutRequest";
 import { auth } from "@/lib/auth/client";
+import { db, functions } from "@/services/firebase";
+import { sendAdminAlertToMasterSuperadmin, sendNotificationEmail, sendNotificationToUser } from "@/services/notification.service";
+import { isRedeemableSource, PROFILE_COMPLETION_REWARD_COINS, type WalletTransactionSource } from "@/constants/wallet";
+import type { NotificationCategory } from "@/constants/notifications";
+import type { AssignCoinsInput, WalletRecord, WalletSummary, WalletTransactionRecord, WalletUserType } from "@/types/wallet";
+import type { CoinRequest } from "@/types/coinRequest";
+import type { CashoutConfig, CashoutRequest } from "@/types/cashoutRequest";
 
 type AdminSelectableUser = {
   id: string;
@@ -39,1566 +16,444 @@ type AdminSelectableUser = {
   status: "active" | "inactive";
   tenantId?: string;
 };
+type Membership = {
+  userType: WalletUserType;
+  associatedCompanyId: string | null;
+  associatedProfessionalId: string | null;
+  companyName: string | null;
+};
 
-const issueRegistrationBonusCallable = httpsCallable<
-  { userId: string; tenantId: string },
-  { status: string; reason?: string }
->(functions, "issueRegistrationBonus");
-
-const issueProfileCompletionRewardCallable = httpsCallable<
-  { userId: string; tenantId: string },
-  { status: "credited" | "already-credited" | "skipped"; reason?: string; rewardCoins?: number }
->(functions, "issueProfileCompletionReward");
-
-const backfillTenantTreasuryWalletsCallable = httpsCallable<
-  { tenantId?: string },
-  { status: string; created?: number; skipped?: number }
->(functions, "backfillTenantTreasuryWallets");
-
-const WALLET_ID_SEPARATOR = "::";
 const TREASURY_WALLET_PREFIX = "treasury::";
-const TREASURY_OWNER_USER_ID = "9767676738";
-const DEFAULT_CASHOUT_CREDIT_COST = 25;
-const DEFAULT_CASHBACK_PERCENTAGE = 80;
 export const DEFAULT_MIN_CASHOUT_CREDITS = 40;
+export const buildWalletId = (userId: string, tenantId: string): string => `${tenantId.trim()}::${userId.trim()}`;
+export const buildTenantTreasuryWalletId = (tenantId: string): string => `treasury::${tenantId.trim()}`;
+const text = (value: unknown): string => String(value ?? "").trim();
+const number = (value: unknown, fallback = 0): number =>
+  Number.isFinite(Number(value)) ? Number(value) : fallback;
+const millis = (value: WalletRecord["createdAt"]): number => value?.toMillis?.() ?? 0;
+const contextUserIds = (ids: string[], tenantId: string): string[] => [...new Set(ids.map(text)
+  .map((id) => id.startsWith(`${tenantId}::`) ? id.slice(tenantId.length + 2) : id.includes("::") ? "" : id)
+  .filter(Boolean))];
 
-export function buildWalletId(userId: string, tenantId: string): string {
-  return `${String(tenantId).trim()}${WALLET_ID_SEPARATOR}${String(userId).trim()}`;
-}
-
-export function buildTenantTreasuryWalletId(tenantId: string): string {
-  return `${TREASURY_WALLET_PREFIX}${String(tenantId).trim()}`;
-}
-
-function normalizeString(value: unknown): string {
-  return String(value ?? "").trim().toLowerCase();
-}
-
-function normalizeTenantKey(value: unknown): string {
-  return normalizeString(value)
-    .replace(/[\s_]+/g, "-")
-    .replace(/-+/g, "-");
-}
-
-function toNumber(value: unknown, fallback = 0): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function clampPercentage(value: number): number {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_CASHBACK_PERCENTAGE;
+async function call<T>(name: string, data: object): Promise<T> {
+  const result = await httpsCallable<object, T>(functions, name)(data);
+  if (!result || result.data === undefined || result.data === null) {
+    throw new Error("Wallet operation did not return a result.");
   }
-
-  return Math.min(100, Math.max(0, value));
+  return result.data;
 }
 
-function roundMoney(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+async function actor() {
+  const uid = auth.currentUser?.uid?.trim();
+  if (!uid) throw new Error("You must be signed in to use wallet credits.");
+  const snapshot = await getDoc(doc(db, "users", uid));
+  if (!snapshot.exists()) throw new Error("Your user profile could not be resolved.");
+  const profile = snapshot.data() as Record<string, unknown>;
+  if (profile.userType === "superadmin" && profile.status !== "active") {
+    throw new Error("An active superadmin profile is required for wallet operations.");
+  }
+  return { uid, profile };
+}
+
+async function membership(userId: string, tenantId: string): Promise<Membership | null> {
+  if (!userId.trim() || !tenantId.trim()) return null;
+  const snapshot = await getDocs(query(collection(db, "tenantMemberships"),
+    where("userId", "==", userId.trim()), where("tenantId", "==", tenantId.trim()), limit(2)));
+  if (snapshot.docs.length > 1) throw new Error("Multiple memberships found for this user and studio.");
+  const row = snapshot.docs[0]?.data();
+  if (!row || row.status !== "active") return null;
+  if (!["company", "professional", "individual"].includes(text(row.userType))) {
+    throw new Error("Studio membership has an invalid role.");
+  }
+  return {
+    userType: row.userType as WalletUserType,
+    associatedCompanyId: text(row.associatedCompanyId) || null,
+    associatedProfessionalId: text(row.associatedProfessionalId) || null,
+    companyName: text(row.companyName) || null,
+  };
+}
+
+async function requireTenant(tenantId: string) {
+  if (!tenantId.trim()) throw new Error("A studio is required to resolve a wallet.");
+  const current = await actor();
+  if (current.profile.userType !== "superadmin" && !await membership(current.uid, tenantId)) {
+    throw new Error("You do not have an active membership in this studio.");
+  }
+  return current;
+}
+
+async function authorizeWallet(userId: string, tenantId: string): Promise<void> {
+  const current = await requireTenant(tenantId);
+  const target = await membership(userId, tenantId);
+  if (!target) throw new Error("Wallet owner does not have an active membership in this studio.");
+  if (current.profile.userType === "superadmin" || current.uid === userId) return;
+  const own = await membership(current.uid, tenantId);
+  if (own?.userType === "company" && target.associatedCompanyId === current.uid) return;
+  if (own?.userType === "professional" && target.userType === "company" && own.associatedCompanyId === userId) return;
+  if (target.userType === "individual" && target.associatedProfessionalId) {
+    const professional = await membership(target.associatedProfessionalId, tenantId);
+    if (professional?.userType === "professional" &&
+      ((own?.userType === "professional" && target.associatedProfessionalId === current.uid) ||
+       (own?.userType === "company" && professional.associatedCompanyId === current.uid))) return;
+  }
+  throw new Error("Wallet owner is not associated with your active studio membership.");
 }
 
 function mapWalletDoc(id: string, data: Record<string, unknown>): WalletRecord {
   return {
-    id,
-    userId: String(data.userId ?? id),
-    tenantId: String(data.tenantId ?? ""),
-    userType: (data.userType as WalletUserType) ?? "individual",
-    userName: String(data.userName ?? "User"),
-    totalIssuedCoins: toNumber(data.totalIssuedCoins),
-    utilizedCoins: toNumber(data.utilizedCoins),
-    availableCoins: toNumber(data.availableCoins),
-    createdBy: String(data.createdBy ?? ""),
-    updatedBy: String(data.updatedBy ?? ""),
-    createdAt: data.createdAt as WalletRecord["createdAt"],
-    updatedAt: data.updatedAt as WalletRecord["updatedAt"],
+    id, userId: text(data.userId ?? id), tenantId: text(data.tenantId),
+    userType: (data.userType as WalletUserType) ?? "individual", userName: text(data.userName) || "User",
+    totalIssuedCoins: number(data.totalIssuedCoins), utilizedCoins: number(data.utilizedCoins),
+    availableCoins: number(data.availableCoins), createdBy: text(data.createdBy), updatedBy: text(data.updatedBy),
+    createdAt: data.createdAt as WalletRecord["createdAt"], updatedAt: data.updatedAt as WalletRecord["updatedAt"],
   };
 }
 
-function mapWalletTransactionDoc(id: string, data: Record<string, unknown>): WalletTransactionRecord {
+function mapTransaction(id: string, data: Record<string, unknown>): WalletTransactionRecord {
   return {
-    id,
-    walletId: String(data.walletId ?? ""),
-    userId: String(data.userId ?? ""),
-    tenantId: String(data.tenantId ?? ""),
-    userType: (data.userType as WalletUserType) ?? "individual",
-    userName: String(data.userName ?? "User"),
+    id, walletId: text(data.walletId), userId: text(data.userId), tenantId: text(data.tenantId),
+    userType: (data.userType as WalletUserType) ?? "individual", userName: text(data.userName) || "User",
     transactionType: (data.transactionType as WalletTransactionRecord["transactionType"]) ?? "credit",
-    reason: typeof data.reason === "string" ? data.reason : undefined,
-    coins: toNumber(data.coins),
-    source: typeof data.source === "string" ? (data.source as WalletTransactionRecord["source"]) : undefined,
+    coins: number(data.coins), reason: typeof data.reason === "string" ? data.reason : undefined,
+    source: data.source as WalletTransactionRecord["source"],
     assignmentId: typeof data.assignmentId === "string" ? data.assignmentId : undefined,
     activityType: typeof data.activityType === "string" ? data.activityType : undefined,
     activityId: typeof data.activityId === "string" ? data.activityId : undefined,
-    createdBy: String(data.createdBy ?? ""),
-    createdAt: data.createdAt as WalletTransactionRecord["createdAt"],
+    createdBy: text(data.createdBy), createdAt: data.createdAt as WalletTransactionRecord["createdAt"],
   };
 }
 
-async function resolveUserRecordByAnyId(userId: string): Promise<{ id: string; data: Record<string, unknown> } | null> {
-  const normalized = userId.trim();
-  if (!normalized) {
-    return null;
-  }
+export async function getWalletByUserId(userId: string, tenantId: string): Promise<WalletRecord | null> {
+  return getWalletByUserAndTenant({ userId, tenantId });
+}
 
-  const directSnap = await getDoc(doc(db, "users", normalized));
-  if (directSnap.exists()) {
-    return { id: directSnap.id, data: directSnap.data() as Record<string, unknown> };
+export async function getWalletByUserAndTenant(args: { userId: string; tenantId: string }): Promise<WalletRecord | null> {
+  const userId = args.userId.trim(), tenantId = args.tenantId.trim();
+  if (!userId || !tenantId) throw new Error("A user and studio are required to resolve a wallet.");
+  await authorizeWallet(userId, tenantId);
+  const scoped = await getDoc(doc(db, "wallets", buildWalletId(userId, tenantId)));
+  if (scoped.exists()) {
+    const wallet = mapWalletDoc(scoped.id, scoped.data() as Record<string, unknown>);
+    if (wallet.userId !== userId || wallet.tenantId !== tenantId) {
+      throw new Error("Wallet does not match the requested user and studio.");
+    }
+    return wallet;
   }
+  const snapshot = await getDocs(query(collection(db, "wallets"),
+    where("userId", "==", userId), where("tenantId", "==", tenantId)));
+  const wallets = snapshot.docs.map((row) => mapWalletDoc(row.id, row.data()));
+  return wallets.find((wallet) => wallet.userId === userId && wallet.tenantId === tenantId) ?? null;
+}
 
-  const byUserIdSnap = await getDocs(query(collection(db, "users"), where("userId", "==", normalized), limit(1)));
-  if (!byUserIdSnap.empty) {
-    const first = byUserIdSnap.docs[0];
-    return { id: first.id, data: first.data() as Record<string, unknown> };
+export async function getWalletForUserContext(userIds: string[], tenantId: string): Promise<WalletRecord | null> {
+  await requireTenant(tenantId);
+  const current = await actor();
+  const ids = contextUserIds(userIds, tenantId);
+  if (ids.includes(current.uid)) {
+    return getWalletByUserAndTenant({ userId: current.uid, tenantId });
   }
-
-  const byUidSnap = await getDocs(query(collection(db, "users"), where("uid", "==", normalized), limit(1)));
-  if (!byUidSnap.empty) {
-    const first = byUidSnap.docs[0];
-    return { id: first.id, data: first.data() as Record<string, unknown> };
+  for (const userId of ids) {
+    const wallet = await getWalletByUserAndTenant({ userId, tenantId });
+    if (wallet) return wallet;
   }
-
   return null;
-}
-
-async function resolveAuthenticatedWalletActorIds(tenantId: string): Promise<Set<string>> {
-  const authUid = auth.currentUser?.uid?.trim();
-  if (!authUid) {
-    throw new Error("You must be signed in to use wallet credits.");
-  }
-
-  const actorIds = new Set<string>([authUid]);
-
-  const directUserSnap = await getDoc(doc(db, "users", authUid));
-  if (directUserSnap.exists()) {
-    const directData = directUserSnap.data() as Record<string, unknown>;
-    const directTenantId = String(directData.tenantId ?? "").trim();
-    if (!directTenantId || directTenantId === tenantId) {
-      actorIds.add(directUserSnap.id);
-      actorIds.add(String(directData.userId ?? "").trim());
-      actorIds.add(String(directData.uid ?? "").trim());
-    }
-  }
-
-  const byUidSnap = await getDocs(query(collection(db, "users"), where("uid", "==", authUid)));
-  byUidSnap.docs.forEach((row) => {
-    const data = row.data() as Record<string, unknown>;
-    const rowTenantId = String(data.tenantId ?? "").trim();
-    if (rowTenantId && rowTenantId !== tenantId) {
-      return;
-    }
-
-    actorIds.add(row.id);
-    actorIds.add(String(data.userId ?? "").trim());
-    actorIds.add(String(data.uid ?? "").trim());
-  });
-
-  return new Set(Array.from(actorIds).filter(Boolean));
-}
-
-function isWalletOwnedByActor(wallet: { id: string; userId: string }, actorIds: Set<string>): boolean {
-  if (actorIds.has(wallet.userId) || actorIds.has(wallet.id)) {
-    return true;
-  }
-
-  return Array.from(actorIds).some((actorId) => wallet.id.endsWith(`::${actorId}`));
-}
-
-export async function getWalletByUserId(userId: string): Promise<WalletRecord | null> {
-  if (!userId) return null;
-  const snap = await getDoc(doc(db, "wallets", userId));
-  if (snap.exists()) {
-    return mapWalletDoc(snap.id, snap.data() as Record<string, unknown>);
-  }
-
-  const byUserSnap = await getDocs(query(collection(db, "wallets"), where("userId", "==", userId)));
-  if (byUserSnap.empty) return null;
-
-  const first = byUserSnap.docs[0];
-  return mapWalletDoc(first.id, first.data() as Record<string, unknown>);
 }
 
 export async function debitWalletCredits(args: {
-  tenantId: string;
-  userId: string;
-  lookupUserIds?: string[];
-  credits: number;
-  reason: string;
-  source: WalletTransactionSource;
-  createdBy: string;
-  activityType?: string;
-  activityId?: string;
+  tenantId: string; userId: string; lookupUserIds?: string[]; credits: number; reason: string;
+  source: WalletTransactionSource; createdBy: string; activityType?: string; activityId?: string;
 }): Promise<void> {
-  const credits = Math.max(0, Math.floor(Number(args.credits ?? 0)));
-  if (credits <= 0) {
-    return;
-  }
+  if (args.credits === 0) return;
+  await call("debitMemberCredits", { ...args, requestId: crypto.randomUUID() });
+}
 
-  const actorIds = await resolveAuthenticatedWalletActorIds(args.tenantId);
-  const wallet = await getWalletForUserContext(
-    [args.userId, ...(args.lookupUserIds ?? []), ...Array.from(actorIds)],
-    args.tenantId,
-  );
-
-  if (!wallet) {
-    throw new Error("Wallet not found for this tenant.");
-  }
-
-  if (!isWalletOwnedByActor(wallet, actorIds)) {
-    throw new Error("Unauthorized wallet context.");
-  }
-
-  await runTransaction(db, async (transaction) => {
-    const walletRef = doc(db, "wallets", wallet.id);
-    const walletSnap = await transaction.get(walletRef);
-    if (!walletSnap.exists()) {
-      throw new Error("Wallet not found.");
-    }
-
-    const current = walletSnap.data() as Record<string, unknown>;
-    const availableCoins = toNumber(current.availableCoins);
-    const utilizedCoins = toNumber(current.utilizedCoins);
-
-    if (availableCoins < credits) {
-      throw new Error(`Insufficient wallet balance. Required: ${credits}, Available: ${availableCoins}.`);
-    }
-
-    transaction.update(walletRef, {
-      availableCoins: availableCoins - credits,
-      utilizedCoins: utilizedCoins + credits,
-      updatedBy: args.createdBy,
-      updatedAt: serverTimestamp(),
+async function rewardMail(args: { userId: string; tenantId: string }, notificationType: NotificationCategory, bonus: number) {
+  try {
+    const snapshot = await getDoc(doc(db, "users", args.userId));
+    const user = snapshot.data();
+    if (!user || !text(user.email)) return;
+    await sendNotificationEmail({
+      tenantId: args.tenantId, notificationType, recipientEmail: text(user.email).toLowerCase(),
+      recipientName: text(user.fullName) || "User",
+      templateVariables: { recipientName: text(user.fullName) || "User", bonusCoins: String(bonus) },
+      metadata: { userId: args.userId, bonusAmount: bonus },
     });
-
-    const txRef = doc(collection(db, "walletTransactions"));
-    transaction.set(txRef, {
-      walletId: wallet.id,
-      userId: wallet.userId,
-      tenantId: args.tenantId,
-      userType: wallet.userType,
-      userName: wallet.userName,
-      transactionType: "debit",
-      reason: args.reason,
-      source: args.source,
-      coins: credits,
-      ...(args.activityType ? { activityType: args.activityType } : {}),
-      ...(args.activityId ? { activityId: args.activityId } : {}),
-      createdBy: args.createdBy,
-      createdAt: serverTimestamp(),
-    });
-  });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
 }
 
-export async function issueRegistrationBonusForUser(args: {
-  userId: string;
-  tenantId: string;
-}): Promise<void> {
-  const result = await issueRegistrationBonusCallable({
-    userId: args.userId,
-    tenantId: args.tenantId,
-  });
-
-  if (result.data?.status === "credited") {
-    try {
-      const userRecord = await resolveUserRecordByAnyId(args.userId);
-      if (userRecord) {
-        const userEmail = String(userRecord.data.email ?? "").trim().toLowerCase();
-        const userName = String(userRecord.data.fullName ?? userRecord.data.name ?? "User").trim();
-
-        if (userEmail) {
-          const bonus = await getTenantRegistrationFreeCoins(args.tenantId);
-          if (bonus > 0) {
-            await sendNotificationEmail({
-              tenantId: args.tenantId,
-              notificationType: "registrationBonusIssued",
-              recipientEmail: userEmail,
-              recipientName: userName,
-              templateVariables: {
-                recipientName: userName,
-                bonusCoins: String(bonus),
-              },
-              metadata: {
-                userId: args.userId,
-                bonusAmount: bonus,
-              },
-            });
-          }
-        }
-      }
-    } catch {
-      // Registration bonus issuance should not fail if notification fails.
-    }
+export async function issueRegistrationBonusForUser(args: { userId: string; tenantId: string }): Promise<void> {
+  const result = await call<{ status: string }>("issueRegistrationBonus", args);
+  if (result.status === "credited") {
+    await rewardMail(args, "registrationBonusIssued", await getTenantRegistrationFreeCoins(args.tenantId));
   }
 }
 
-export async function issueProfileCompletionRewardForUser(args: {
-  userId: string;
-  tenantId: string;
-}): Promise<"credited" | "already-credited" | "skipped"> {
-  const result = await issueProfileCompletionRewardCallable({
-    userId: args.userId,
-    tenantId: args.tenantId,
-  });
-
-  const status = result.data?.status ?? "skipped";
-
-  if (status === "credited") {
-    try {
-      const userRecord = await resolveUserRecordByAnyId(args.userId);
-      if (userRecord) {
-        const userEmail = String(userRecord.data.email ?? "").trim().toLowerCase();
-        const userName = String(userRecord.data.fullName ?? userRecord.data.name ?? "User").trim();
-
-        if (userEmail) {
-          await sendNotificationEmail({
-            tenantId: args.tenantId,
-            notificationType: "profileCompletionRewardIssued",
-            recipientEmail: userEmail,
-            recipientName: userName,
-            templateVariables: {
-              recipientName: userName,
-              bonusCoins: String(result.data?.rewardCoins ?? PROFILE_COMPLETION_REWARD_COINS),
-            },
-            metadata: {
-              userId: args.userId,
-              bonusAmount: result.data?.rewardCoins ?? PROFILE_COMPLETION_REWARD_COINS,
-            },
-          });
-        }
-      }
-    } catch {
-      // Reward issuance should not fail if notification fails.
-    }
+export async function issueProfileCompletionRewardForUser(args: { userId: string; tenantId: string }): Promise<"credited" | "already-credited" | "skipped"> {
+  const result = await call<{ status: "credited" | "already-credited" | "skipped"; rewardCoins?: number }>("issueProfileCompletionReward", args);
+  if (result.status === "credited") {
+    await rewardMail(args, "profileCompletionRewardIssued", result.rewardCoins ?? PROFILE_COMPLETION_REWARD_COINS);
   }
-
-  return status;
+  return result.status;
 }
 
-export async function getWalletByUserAndTenant(args: {
-  userId: string;
-  tenantId: string;
-}): Promise<WalletRecord | null> {
-  const userId = args.userId.trim();
-  const tenantId = args.tenantId.trim();
-  if (!userId || !tenantId) return null;
-
-  const scopedWalletId = buildWalletId(userId, tenantId);
-  const scopedSnap = await getDoc(doc(db, "wallets", scopedWalletId));
-  if (scopedSnap.exists()) {
-    return mapWalletDoc(scopedSnap.id, scopedSnap.data() as Record<string, unknown>);
-  }
-
-  const byUserSnap = await getDocs(query(collection(db, "wallets"), where("userId", "==", userId)));
-  const tenantWallet = byUserSnap.docs
-    .map((entry) => mapWalletDoc(entry.id, entry.data() as Record<string, unknown>))
-    .find((wallet) => wallet.tenantId === tenantId);
-
-  return tenantWallet ?? null;
-}
-
-export async function getTenantRegistrationFreeCoins(tenantId: string): Promise<number> {
-  const tenantSnap = await getDoc(doc(db, "tenants", tenantId));
-  return Math.max(
-    0,
-    Math.floor(Number(tenantSnap.data()?.walletConfig?.registrationFreeCoins ?? 10))
-  );
-}
-
-export async function getTenantCashoutConfig(tenantId: string): Promise<CashoutConfig> {
-  const tenantSnap = await getDoc(doc(db, "tenants", tenantId));
-  const walletConfig = tenantSnap.data()?.walletConfig as Record<string, unknown> | undefined;
-  const cashoutConfig = walletConfig?.cashout as Record<string, unknown> | undefined;
-
-  const creditCost = Math.max(
-    0,
-    Number(
-      cashoutConfig?.creditCost
-      ?? walletConfig?.cashoutCreditCost
-      ?? DEFAULT_CASHOUT_CREDIT_COST
-    )
-  );
-
-  const cashbackPercentage = clampPercentage(
-    Number(
-      cashoutConfig?.cashbackPercentage
-      ?? walletConfig?.cashbackPercentage
-      ?? DEFAULT_CASHBACK_PERCENTAGE
-    )
-  );
-
-  const minimumCredits = Math.max(
-    1,
-    Math.floor(
-      Number(
-        cashoutConfig?.minimumCredits
-        ?? walletConfig?.cashoutMinimumCredits
-        ?? DEFAULT_MIN_CASHOUT_CREDITS
-      )
-    )
-  );
-
-  return {
-    creditCost: Number.isFinite(creditCost) ? creditCost : DEFAULT_CASHOUT_CREDIT_COST,
-    cashbackPercentage,
-    minimumCredits: Number.isFinite(minimumCredits) ? minimumCredits : DEFAULT_MIN_CASHOUT_CREDITS,
-  };
-}
-
-export async function getWalletForUserContext(userIds: string[], tenantId?: string): Promise<WalletRecord | null> {
-  for (const userId of userIds.map((item) => item.trim()).filter(Boolean)) {
-    const wallet = tenantId
-      ? await getWalletByUserAndTenant({ userId, tenantId })
-      : await getWalletByUserId(userId);
-    if (wallet) {
-      return wallet;
-    }
-  }
-
-  return null;
-}
-
-/**
- * Idempotent: creates a zero-balance wallet for a user if one does not already exist.
- * Safe to call on every login for pre-provisioned users created by the assignment flow.
- */
 export async function ensureWalletExists(args: {
-  userId: string;
-  lookupUserIds?: string[];
-  tenantId: string;
-  userType: WalletUserType;
-  userName: string;
+  userId: string; lookupUserIds?: string[]; tenantId: string; userType: WalletUserType; userName: string;
 }): Promise<void> {
-  const existing = await getWalletForUserContext([
-    args.userId,
-    ...(args.lookupUserIds ?? []),
-  ], args.tenantId);
-  if (existing) return;
+  await call("initializeMemberWallet", { userId: args.userId, tenantId: args.tenantId });
   try {
-    await createWalletForUser({
-      userId: args.userId,
-      tenantId: args.tenantId,
-      userType: args.userType,
-      userName: args.userName,
-      createdBy: "system",
-    });
-  } catch {
-    // Creation race (parallel login) — safe to ignore.
-  }
-}
-
-export async function listWallets(): Promise<WalletRecord[]> {
-  const snap = await getDocs(collection(db, "wallets"));
-  return snap.docs
-    .map((entry) => mapWalletDoc(entry.id, entry.data() as Record<string, unknown>))
-    .sort((a, b) => a.userName.localeCompare(b.userName));
-}
-
-function toTransactionMillis(value: WalletTransactionRecord["createdAt"]): number {
-  if (!value || !("toMillis" in value) || typeof value.toMillis !== "function") {
-    return 0;
-  }
-
-  return value.toMillis();
-}
-
-export type CashoutCreditSummary = {
-  availableCredits: number;
-  redeemableCredits: number;
-  nonRedeemableCredits: number;
-};
-
-export function getCashoutCreditSummary(args: {
-  availableCoins: number;
-  transactions: WalletTransactionRecord[];
-}): CashoutCreditSummary {
-  const availableCredits = Math.max(0, Math.floor(toNumber(args.availableCoins)));
-  const redeemableCreditLedger = args.transactions.reduce((total, transaction) => {
-    const isIncoming = transaction.transactionType === "credit" || transaction.transactionType === "received";
-    if (!isIncoming || !isRedeemableSource(transaction.source)) {
-      return total;
-    }
-
-    return total + Math.max(0, Math.floor(toNumber(transaction.coins)));
-  }, 0);
-
-  const redeemableCredits = Math.min(availableCredits, Math.max(0, redeemableCreditLedger));
-
-  return {
-    availableCredits,
-    redeemableCredits,
-    nonRedeemableCredits: Math.max(0, availableCredits - redeemableCredits),
-  };
-}
-
-export async function listWalletTransactionsForUserContext(args: {
-  userIds: string[];
-  tenantId?: string;
-  includeTreasury?: boolean;
-}): Promise<WalletTransactionRecord[]> {
-  const normalizedIds = Array.from(new Set(args.userIds.map((id) => id.trim()).filter(Boolean)));
-
-  try {
-    const results = await Promise.allSettled(
-      normalizedIds.map((userId) =>
-        getDocs(query(collection(db, "walletTransactions"), where("userId", "==", userId)))
-      )
-    );
-
-    const allMatched = results
-      .filter((r): r is PromiseFulfilledResult<QuerySnapshot> => r.status === "fulfilled")
-      .flatMap((r) =>
-        r.value.docs.map((entry: QueryDocumentSnapshot) => mapWalletTransactionDoc(entry.id, entry.data() as Record<string, unknown>))
-      )
-      .filter((item) => args.includeTreasury || !item.walletId.startsWith(TREASURY_WALLET_PREFIX))
-      .reduce<WalletTransactionRecord[]>((acc, item) => {
-        if (!acc.some((existing) => existing.id === item.id)) {
-          acc.push(item);
-        }
-        return acc;
-      }, []);
-
-    const tenantMatched = args.tenantId
-      ? allMatched.filter((item) => item.tenantId === args.tenantId)
-      : allMatched;
-
-    return (tenantMatched.length > 0 ? tenantMatched : allMatched)
-      .sort((a, b) => toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt));
-  } catch (error) {
-    console.error("[listWalletTransactionsForUserContext] error:", error);
-    return [];
-  }
-}
-
-export async function listWalletTransactionsForWallet(walletId: string): Promise<WalletTransactionRecord[]> {
-  const normalizedWalletId = walletId.trim();
-  if (!normalizedWalletId) {
-    return [];
-  }
-
-  try {
-    const snap = await getDocs(query(collection(db, "walletTransactions"), where("walletId", "==", normalizedWalletId)));
-
-    return snap.docs
-      .map((entry) => mapWalletTransactionDoc(entry.id, entry.data() as Record<string, unknown>))
-      .sort((a, b) => toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt));
-  } catch (error) {
-    console.error("[listWalletTransactionsForWallet] error:", error);
-    return [];
-  }
-}
-
-export async function listWalletSummary(tenantId?: string): Promise<WalletSummary> {
-  const q = tenantId
-    ? query(collection(db, "wallets"), where("tenantId", "==", tenantId))
-    : collection(db, "wallets");
-  const snap = await getDocs(q);
-  let totalIssuedCoins = 0;
-  let totalUtilizedCoins = 0;
-
-  snap.docs.forEach((item) => {
-    const data = item.data() as Record<string, unknown>;
-    totalIssuedCoins += toNumber(data.totalIssuedCoins);
-    totalUtilizedCoins += toNumber(data.utilizedCoins);
-  });
-
-  return { totalIssuedCoins, totalUtilizedCoins };
-}
-
-export async function listUsersForCoinAssignment(args: {
-  tenantId: string;
-  userType: WalletUserType;
-}): Promise<AdminSelectableUser[]> {
-  const selectedTenant = normalizeTenantKey(args.tenantId);
-  const selectedUserType = normalizeString(args.userType);
-
-  const q = query(
-    collection(db, "users"),
-    where("tenantId", "==", args.tenantId)
-  );
-  const snap = await getDocs(q);
-  let candidates = snap.docs.map((entry) => ({
-    id: entry.id,
-    ...(entry.data() as Omit<AdminSelectableUser, "id">),
-  }));
-
-  if (candidates.length === 0) {
-    // Fallback for data drift (case/spacing or legacy tenantId storage differences).
-    const allUsersSnap = await getDocs(collection(db, "users"));
-    candidates = allUsersSnap.docs.map((entry) => ({
-      id: entry.id,
-      ...(entry.data() as Omit<AdminSelectableUser, "id">),
-    }));
-  }
-
-  const results = candidates
-    .filter(
-      (user) =>
-        normalizeTenantKey(user.tenantId) === selectedTenant &&
-        normalizeString(user.userType) === selectedUserType &&
-        (typeof user.status === "undefined" || normalizeString(user.status) === "active")
-    )
-    .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-
-  return results;
-}
-
-export async function assignCoins(input: AssignCoinsInput): Promise<void> {
-  if (input.coinsToAssign <= 0) {
-    throw new Error("Coins to assign must be greater than 0.");
-  }
-
-  const scopedWalletId = buildWalletId(input.userId, input.tenantId);
-  const scopedWalletRef = doc(db, "wallets", scopedWalletId);
-
-  await runTransaction(db, async (transaction) => {
-    const scopedSnap = await transaction.get(scopedWalletRef);
-    const current = scopedSnap.exists() ? (scopedSnap.data() as Record<string, unknown>) : null;
-
-    const existingIssued = current ? toNumber(current.totalIssuedCoins) : 0;
-    const existingUtilized = current ? toNumber(current.utilizedCoins) : 0;
-    const existingAvailable = current ? toNumber(current.availableCoins) : 0;
-
-    const nextIssued = existingIssued + input.coinsToAssign;
-    const nextAvailable = existingAvailable + input.coinsToAssign;
-
-    transaction.set(
-      scopedWalletRef,
-      {
-        userId: input.userId,
-        tenantId: input.tenantId,
-        userType: input.userType,
-        userName: input.userName,
-        totalIssuedCoins: nextIssued,
-        utilizedCoins: existingUtilized,
-        availableCoins: nextAvailable,
-        createdBy: current?.createdBy ?? input.assignedBy,
-        updatedBy: input.assignedBy,
-        createdAt: current?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    const txRef = doc(collection(db, "walletTransactions"));
-    transaction.set(txRef, {
-      walletId: scopedWalletId,
-      userId: input.userId,
-      tenantId: input.tenantId,
-      userType: input.userType,
-      userName: input.userName,
-      transactionType: "credit",
-      coins: input.coinsToAssign,
-      createdBy: input.assignedBy,
-      createdAt: serverTimestamp(),
-    });
-  });
+    await issueProfileCompletionRewardForUser({ userId: args.userId, tenantId: args.tenantId });
+  } catch { /* Wallet initialization must remain available if reward evaluation fails. */ }
 }
 
 export async function createWalletForUser(input: {
-  userId: string;
-  tenantId: string;
-  userType: WalletUserType;
-  userName: string;
-  createdBy: string;
-  initialCoins?: number;
-  reason?: string;
-  source?: "registration" | "referral" | "assignment" | "promotion" | "manual_offline_allocation";
+  userId: string; tenantId: string; userType: WalletUserType; userName: string; createdBy: string;
+  initialCoins?: number; reason?: string; source?: "registration" | "referral" | "assignment" | "promotion" | "manual_offline_allocation";
 }): Promise<void> {
-  const scopedWalletId = buildWalletId(input.userId, input.tenantId);
-  const scopedWalletRef = doc(db, "wallets", scopedWalletId);
-  const initialCoins = Math.max(0, Math.floor(Number(input.initialCoins ?? 0)));
-
-  await runTransaction(db, async (transaction) => {
-    const scopedSnap = await transaction.get(scopedWalletRef);
-
-    if (scopedSnap.exists()) {
-      throw new Error("Wallet already exists for this user.");
-    }
-
-    transaction.set(scopedWalletRef, {
-      userId: input.userId,
-      tenantId: input.tenantId,
-      userType: input.userType,
-      userName: input.userName,
-      totalIssuedCoins: initialCoins,
-      utilizedCoins: 0,
-      availableCoins: initialCoins,
-      createdBy: input.createdBy,
-      updatedBy: input.createdBy,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    if (initialCoins > 0) {
-      const txRef = doc(collection(db, "walletTransactions"));
-      transaction.set(txRef, {
-        walletId: scopedWalletId,
-        userId: input.userId,
-        tenantId: input.tenantId,
-        userType: input.userType,
-        userName: input.userName,
-        transactionType: "credit",
-        reason: input.reason ?? "Registration bonus",
-        source: input.source ?? "manual_offline_allocation",
-        coins: initialCoins,
-        createdBy: input.createdBy,
-        createdAt: serverTimestamp(),
-      });
-    }
-  });
-}
-
-export async function ensureTenantTreasuryWallet(input: {
-  tenantId: string;
-  createdBy: string;
-  openingCoins: number;
-}): Promise<void> {
-  const tenantId = input.tenantId.trim();
-  if (!tenantId) {
-    throw new Error("tenantId is required.");
+  if (input.initialCoins !== undefined && input.initialCoins !== 0) {
+    throw new Error("Initial credits must be issued through a trusted wallet grant flow.");
   }
-
-  const openingCoins = Math.max(0, Math.floor(Number(input.openingCoins ?? 0)));
-  const treasuryWalletId = buildTenantTreasuryWalletId(tenantId);
-  const treasuryRef = doc(db, "wallets", treasuryWalletId);
-
-  await runTransaction(db, async (transaction) => {
-    const treasurySnap = await transaction.get(treasuryRef);
-    if (treasurySnap.exists()) {
-      return;
-    }
-
-    transaction.set(treasuryRef, {
-      userId: TREASURY_OWNER_USER_ID,
-      tenantId,
-      userType: "superadmin",
-      userName: "Tenant Treasury",
-      totalIssuedCoins: openingCoins,
-      utilizedCoins: 0,
-      availableCoins: openingCoins,
-      createdBy: input.createdBy,
-      updatedBy: input.createdBy,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    if (openingCoins > 0) {
-      const txRef = doc(collection(db, "walletTransactions"));
-      transaction.set(txRef, {
-        walletId: treasuryWalletId,
-        userId: TREASURY_OWNER_USER_ID,
-        tenantId,
-        userType: "superadmin",
-        userName: "Tenant Treasury",
-        transactionType: "credit",
-        reason: "Tenant treasury opening balance",
-        source: "manual_offline_allocation",
-        coins: openingCoins,
-        createdBy: input.createdBy,
-        createdAt: serverTimestamp(),
-      });
-    }
-  });
+  await call("initializeMemberWallet", { userId: input.userId, tenantId: input.tenantId });
 }
 
-export async function backfillTenantTreasuryWallets(tenantId?: string): Promise<{
-  status: string;
-  created: number;
-  skipped: number;
-}> {
-  const result = await backfillTenantTreasuryWalletsCallable(tenantId ? { tenantId } : {});
-  const data = result.data ?? { status: "ok", created: 0, skipped: 0 };
+export async function assignCoins(input: AssignCoinsInput): Promise<void> {
+  await call("allocateMemberCoins", { tenantId: input.tenantId, userId: input.userId, coinsToAssign: input.coinsToAssign, operationId: crypto.randomUUID() });
+}
+
+export async function ensureTenantTreasuryWallet(input: { tenantId: string; createdBy: string; openingCoins: number }): Promise<void> {
+  await backfillTenantTreasuryWallets(input.tenantId);
+}
+
+export async function backfillTenantTreasuryWallets(tenantId?: string): Promise<{ status: string; created: number; skipped: number }> {
+  const result = await call<{ status: string; created?: number; skipped?: number }>("backfillTenantTreasuryWallets", tenantId ? { tenantId } : {});
+  return { status: result.status, created: result.created ?? 0, skipped: result.skipped ?? 0 };
+}
+
+export async function getTenantRegistrationFreeCoins(tenantId: string): Promise<number> {
+  const snapshot = await getDoc(doc(db, "tenants", tenantId));
+  return Math.max(0, Math.floor(number(snapshot.data()?.walletConfig?.registrationFreeCoins, 10)));
+}
+
+export async function getTenantCashoutConfig(tenantId: string): Promise<CashoutConfig> {
+  const snapshot = await getDoc(doc(db, "tenants", tenantId));
+  const config = snapshot.data()?.walletConfig ?? {}, nested = config.cashout ?? {};
   return {
-    status: String(data.status ?? "ok"),
-    created: Number(data.created ?? 0),
-    skipped: Number(data.skipped ?? 0),
+    creditCost: Math.max(0, number(nested.creditCost ?? config.cashoutCreditCost, 25)),
+    cashbackPercentage: Math.min(100, Math.max(0, number(nested.cashbackPercentage ?? config.cashbackPercentage, 80))),
+    minimumCredits: Math.max(1, Math.floor(number(nested.minimumCredits ?? config.cashoutMinimumCredits, DEFAULT_MIN_CASHOUT_CREDITS))),
   };
 }
 
-// ========== Cashout Request Functions ==========
+export async function listWallets(): Promise<WalletRecord[]> {
+  const current = await actor();
+  if (current.profile.userType !== "superadmin") throw new Error("Only an active superadmin can list all wallets.");
+  const snapshot = await getDocs(collection(db, "wallets"));
+  return snapshot.docs.map((row) => mapWalletDoc(row.id, row.data())).sort((a, b) => a.userName.localeCompare(b.userName));
+}
 
-function mapCashoutRequestDoc(id: string, data: Record<string, unknown>): CashoutRequest {
+export async function listWalletSummary(tenantId?: string): Promise<WalletSummary> {
+  const current = await actor();
+  if (tenantId) await requireTenant(tenantId);
+  else if (current.profile.userType !== "superadmin") throw new Error("A studio is required to summarize wallets.");
+  const snapshot = await getDocs(tenantId
+    ? query(collection(db, "wallets"), where("tenantId", "==", tenantId))
+    : collection(db, "wallets"));
+  return snapshot.docs.reduce((totals, row) => ({
+    totalIssuedCoins: totals.totalIssuedCoins + number(row.data().totalIssuedCoins),
+    totalUtilizedCoins: totals.totalUtilizedCoins + number(row.data().utilizedCoins),
+  }), { totalIssuedCoins: 0, totalUtilizedCoins: 0 });
+}
+
+export async function listUsersForCoinAssignment(args: { tenantId: string; userType: WalletUserType }): Promise<AdminSelectableUser[]> {
+  const current = await actor();
+  if (current.profile.userType !== "superadmin") throw new Error("Only an active superadmin can list wallet assignment targets.");
+  if (!args.tenantId.trim() || !["company", "professional", "individual"].includes(args.userType)) throw new Error("A valid studio and role are required.");
+  const snapshot = await getDocs(query(collection(db, "tenantMemberships"),
+    where("tenantId", "==", args.tenantId), where("userType", "==", args.userType), where("status", "==", "active")));
+  const activeTargets = snapshot.docs.filter((row) => {
+    const membership = row.data();
+    return membership.tenantId === args.tenantId && membership.userType === args.userType && membership.status === "active";
+  });
+  const users = await Promise.all(activeTargets.map(async (row): Promise<AdminSelectableUser | null> => {
+    const id = text(row.data().userId);
+    if (!id) return null;
+    const user = await getDoc(doc(db, "users", id));
+    if (!user.exists()) return null;
+    return { id, name: text(user.data()?.fullName ?? user.data()?.name) || "User", userType: args.userType, status: "active", tenantId: args.tenantId };
+  }));
+  return users.filter((user): user is AdminSelectableUser => user !== null).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export type CashoutCreditSummary = { availableCredits: number; redeemableCredits: number; nonRedeemableCredits: number };
+export function getCashoutCreditSummary(args: { availableCoins: number; transactions: WalletTransactionRecord[] }): CashoutCreditSummary {
+  const availableCredits = Math.max(0, Math.floor(number(args.availableCoins)));
+  const eligible = args.transactions.reduce((total, transaction) => {
+    const value = Math.max(0, Math.floor(number(transaction.coins)));
+    if (["credit", "received"].includes(transaction.transactionType) && isRedeemableSource(transaction.source)) return total + value;
+    if (["debit", "sent"].includes(transaction.transactionType)) return total - value;
+    return total;
+  }, 0);
+  const redeemableCredits = Math.min(availableCredits, Math.max(0, eligible));
+  return { availableCredits, redeemableCredits, nonRedeemableCredits: availableCredits - redeemableCredits };
+}
+
+export async function listWalletTransactionsForUserContext(args: { userIds: string[]; tenantId?: string; includeTreasury?: boolean }): Promise<WalletTransactionRecord[]> {
+  const tenantId = args.tenantId?.trim();
+  if (!tenantId) throw new Error("A studio is required to list wallet transactions.");
+  await requireTenant(tenantId);
+  const ids = contextUserIds(args.userIds, tenantId);
+  const wallets = await Promise.all(ids.map((userId) => getWalletByUserAndTenant({ userId, tenantId })));
+  const walletIds = new Map(wallets.filter((wallet): wallet is WalletRecord => wallet !== null).map((wallet) => [wallet.userId, wallet.id]));
+  const snapshots = await Promise.all(ids.map((userId) => getDocs(query(collection(db, "walletTransactions"),
+    where("userId", "==", userId), where("tenantId", "==", tenantId)))));
+  const records = snapshots.flatMap((snapshot) => snapshot.docs.map((row) => mapTransaction(row.id, row.data())))
+    .filter((row) => row.tenantId === tenantId && walletIds.get(row.userId) === row.walletId)
+    .filter((row) => args.includeTreasury || !row.walletId.startsWith(TREASURY_WALLET_PREFIX));
+  return [...new Map(records.map((row) => [row.id, row])).values()].sort((a, b) => millis(b.createdAt) - millis(a.createdAt));
+}
+
+export async function listWalletTransactionsForWallet(walletId: string, tenantId?: string): Promise<WalletTransactionRecord[]> {
+  const id = walletId.trim();
+  if (!id) throw new Error("A wallet is required.");
+  const snapshot = await getDoc(doc(db, "wallets", id));
+  if (!snapshot.exists()) throw new Error("Wallet not found.");
+  const wallet = mapWalletDoc(snapshot.id, snapshot.data());
+  const requestedTenant = tenantId?.trim() || (id.startsWith(TREASURY_WALLET_PREFIX)
+    ? id.slice(TREASURY_WALLET_PREFIX.length) : id.includes("::") ? id.slice(0, id.lastIndexOf("::")) : "");
+  if (!requestedTenant) throw new Error("A studio is required to resolve this legacy wallet.");
+  const current = await requireTenant(requestedTenant);
+  if (wallet.tenantId !== requestedTenant) throw new Error("Wallet does not match the requested studio.");
+  if (id.startsWith(TREASURY_WALLET_PREFIX)) {
+    if (current.profile.userType !== "superadmin") throw new Error("Only an active superadmin can read treasury transactions.");
+  } else await authorizeWallet(wallet.userId, requestedTenant);
+  const transactions = await getDocs(query(collection(db, "walletTransactions"),
+    where("walletId", "==", id), where("tenantId", "==", requestedTenant)));
+  return transactions.docs.map((row) => mapTransaction(row.id, row.data()))
+    .filter((row) => row.walletId === id && row.tenantId === requestedTenant && row.userId === wallet.userId)
+    .sort((a, b) => millis(b.createdAt) - millis(a.createdAt));
+}
+
+function mapCashout(id: string, data: Record<string, unknown>): CashoutRequest {
   return {
-    id,
-    tenantId: String(data.tenantId ?? ""),
-    requesterUserId: String(data.requesterUserId ?? ""),
-    requesterName: String(data.requesterName ?? ""),
-    requesterCompanyName:
-      typeof data.requesterCompanyName === "string"
-        ? data.requesterCompanyName
-        : undefined,
-    requesterUserType: (data.requesterUserType as CashoutRequest["requesterUserType"]) ?? "professional",
-    requesterAssociatedCompanyId:
-      typeof data.requesterAssociatedCompanyId === "string"
-        ? data.requesterAssociatedCompanyId
-        : data.requesterAssociatedCompanyId === null
-          ? null
-          : undefined,
-    creditsRequested: toNumber(data.creditsRequested),
-    creditCost: toNumber(data.creditCost),
-    cashbackPercentage: toNumber(data.cashbackPercentage),
-    grossAmountRs: toNumber(data.grossAmountRs),
-    payoutAmountRs: toNumber(data.payoutAmountRs),
+    ...data, id, tenantId: text(data.tenantId), requesterUserId: text(data.requesterUserId),
+    requesterName: text(data.requesterName), requesterUserType: (data.requesterUserType as CashoutRequest["requesterUserType"]) ?? "professional",
+    creditsRequested: number(data.creditsRequested), creditCost: number(data.creditCost),
+    cashbackPercentage: number(data.cashbackPercentage), grossAmountRs: number(data.grossAmountRs), payoutAmountRs: number(data.payoutAmountRs),
     status: (data.status as CashoutRequest["status"]) ?? "pending",
-    requestComment: typeof data.requestComment === "string" ? data.requestComment : undefined,
-    approvalComment: typeof data.approvalComment === "string" ? data.approvalComment : undefined,
-    denialReason: typeof data.denialReason === "string" ? data.denialReason : undefined,
-    approvedBy: typeof data.approvedBy === "string" ? data.approvedBy : undefined,
-    approvedAt: data.approvedAt as CashoutRequest["approvedAt"],
-    deniedBy: typeof data.deniedBy === "string" ? data.deniedBy : undefined,
-    deniedAt: data.deniedAt as CashoutRequest["deniedAt"],
-    payoutProvider: typeof data.payoutProvider === "string" ? data.payoutProvider : undefined,
-    payoutStatus: typeof data.payoutStatus === "string" ? data.payoutStatus : undefined,
-    payoutReference: typeof data.payoutReference === "string" ? data.payoutReference : undefined,
-    walletTransactionId: typeof data.walletTransactionId === "string" ? data.walletTransactionId : undefined,
-    refundTransactionId: typeof data.refundTransactionId === "string" ? data.refundTransactionId : undefined,
-    createdAt: data.createdAt as CashoutRequest["createdAt"],
-    updatedAt: data.updatedAt as CashoutRequest["updatedAt"],
   };
 }
+const sortRequests = <T extends { status: string; createdAt?: WalletRecord["createdAt"] }>(rows: T[]): T[] =>
+  rows.sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || millis(b.createdAt) - millis(a.createdAt));
 
-export async function createCashoutRequest(args: {
-  tenantId: string;
-  requesterUserId: string;
-  requesterName: string;
-  creditsRequested: number;
-  requestComment?: string;
-}): Promise<string> {
-  const tenantId = args.tenantId.trim();
-  const requesterUserId = args.requesterUserId.trim();
-  const requesterName = args.requesterName.trim() || "User";
-  const creditsRequested = Math.floor(Number(args.creditsRequested));
+export async function listCashoutRequests(args?: { tenantId?: string; requesterUserId?: string }): Promise<CashoutRequest[]> {
+  const current = await actor();
+  const tenantId = args?.tenantId?.trim();
+  if (current.profile.userType !== "superadmin" && !tenantId) throw new Error("A studio is required to list cashout requests.");
+  if (tenantId) await requireTenant(tenantId);
+  if (args?.requesterUserId && tenantId) await authorizeWallet(args.requesterUserId, tenantId);
+  const filters = [];
+  if (tenantId) filters.push(where("tenantId", "==", tenantId));
+  if (args?.requesterUserId) filters.push(where("requesterUserId", "==", args.requesterUserId));
+  const snapshot = await getDocs(query(collection(db, "cashoutRequests"), ...filters));
+  return sortRequests(snapshot.docs.map((row) => mapCashout(row.id, row.data()))
+    .filter((row) => (!tenantId || row.tenantId === tenantId) && (!args?.requesterUserId || row.requesterUserId === args.requesterUserId)));
+}
 
-  if (!tenantId || !requesterUserId) {
-    throw new Error("tenantId and requesterUserId are required.");
-  }
+export async function listCashoutRequestsForUserContext(args: { userIds: string[]; tenantId?: string }): Promise<CashoutRequest[]> {
+  const rows = await Promise.all(contextUserIds(args.userIds, args.tenantId ?? "").map((requesterUserId) =>
+    listCashoutRequests({ requesterUserId, tenantId: args.tenantId })));
+  return sortRequests([...new Map(rows.flat().map((row) => [row.id, row])).values()]);
+}
 
-  const cashoutConfig = await getTenantCashoutConfig(tenantId);
-  const minimumCredits = cashoutConfig.minimumCredits;
-
-  if (!Number.isFinite(creditsRequested) || creditsRequested < minimumCredits) {
-    throw new Error(`Minimum ${minimumCredits} credits are required for cashout.`);
-  }
-
-  const requesterRecord = await resolveUserRecordByAnyId(requesterUserId);
-  if (!requesterRecord) {
-    throw new Error("Requester profile could not be resolved.");
-  }
-
-  const requesterUserType = String(requesterRecord.data.userType ?? "").trim();
-  const requesterTenantId = String(requesterRecord.data.tenantId ?? "").trim();
-  const requesterAssociatedCompanyId = String(requesterRecord.data.associatedCompanyId ?? "").trim();
-  const requesterCompanyName = String(requesterRecord.data.companyName ?? "").trim();
-  const requesterCanonicalUserId =
-    String(requesterRecord.data.userId ?? requesterRecord.id).trim() || requesterRecord.id;
-
-  if (requesterTenantId !== tenantId) {
-    throw new Error("Requester belongs to a different tenant.");
-  }
-
-  const isCompany = requesterUserType === "company";
-  const isIndependentProfessional = requesterUserType === "professional" && !requesterAssociatedCompanyId;
-
-  if (!isCompany && !isIndependentProfessional) {
-    throw new Error("Cashout is allowed only for company users and independent coaches.");
-  }
-
-  const walletTransactions = await listWalletTransactionsForUserContext({
-    userIds: [requesterCanonicalUserId],
-    tenantId,
-  });
-
-  const grossAmountRs = roundMoney(creditsRequested * cashoutConfig.creditCost);
-  const payoutAmountRs = roundMoney(grossAmountRs * (cashoutConfig.cashbackPercentage / 100));
-
-  const requestRef = doc(collection(db, "cashoutRequests"));
-  const scopedWalletId = buildWalletId(requesterCanonicalUserId, tenantId);
-  const scopedWalletRef = doc(db, "wallets", scopedWalletId);
-
-  await runTransaction(db, async (transaction) => {
-    const scopedSnap = await transaction.get(scopedWalletRef);
-
-    const current = scopedSnap.exists() ? (scopedSnap.data() as Record<string, unknown>) : null;
-
-    if (!current) {
-      throw new Error("Requester wallet not found.");
-    }
-
-    const availableCoins = toNumber(current.availableCoins);
-    const utilizedCoins = toNumber(current.utilizedCoins);
-    const cashoutCreditSummary = getCashoutCreditSummary({
-      availableCoins,
-      transactions: walletTransactions,
-    });
-
-    if (availableCoins < creditsRequested) {
-      throw new Error(`Insufficient wallet balance. Requested: ${creditsRequested}, Available: ${availableCoins}.`);
-    }
-
-    if (cashoutCreditSummary.redeemableCredits < creditsRequested) {
-      throw new Error(
-        `Insufficient redeemable credits. Requested: ${creditsRequested}, Redeemable balance: ${cashoutCreditSummary.redeemableCredits}. ` +
-        `Non-redeemable credits (registration, referral bonuses): ${cashoutCreditSummary.nonRedeemableCredits}. ` +
-        `You can use non-redeemable credits within the platform but they cannot be cashed out.`
-      );
-    }
-
-    transaction.set(
-      scopedWalletRef,
-      {
-        availableCoins: availableCoins - creditsRequested,
-        utilizedCoins: utilizedCoins + creditsRequested,
-        updatedBy: requesterUserId,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    const walletTxRef = doc(collection(db, "walletTransactions"));
-    transaction.set(walletTxRef, {
-      walletId: scopedWalletId,
-      userId: requesterCanonicalUserId,
-      tenantId,
-      userType: current.userType,
-      userName: String(current.userName ?? requesterName),
-      transactionType: "debit",
-      reason: `Cashout request submitted (${creditsRequested} credits)` ,
-      source: "cashout",
-      coins: creditsRequested,
-      createdBy: requesterUserId,
-      createdAt: serverTimestamp(),
-    });
-
-    transaction.set(requestRef, {
-      tenantId,
-      requesterUserId: requesterCanonicalUserId,
-      requesterName,
-      requesterCompanyName: isCompany ? (requesterCompanyName || requesterName) : "",
-      requesterUserType: isCompany ? "company" : "professional",
-      requesterAssociatedCompanyId: requesterAssociatedCompanyId || null,
-      creditsRequested,
-      creditCost: cashoutConfig.creditCost,
-      cashbackPercentage: cashoutConfig.cashbackPercentage,
-      grossAmountRs,
-      payoutAmountRs,
-      requestComment: args.requestComment?.trim() || "",
-      status: "pending",
-      walletTransactionId: walletTxRef.id,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+async function notifyCashout(tenantId: string, userId: string, notificationType: NotificationCategory, variables: Record<string, string | number>, requestId: string) {
   try {
-    await sendNotificationToUser({
-      tenantId,
-      userId: requesterCanonicalUserId,
-      notificationType: "cashoutRequested",
-      templateVariables: {
-        recipientName: requesterName,
-        creditsRequested,
-        payoutAmountRs,
-      },
-      metadata: {
-        requestId: requestRef.id,
-      },
-    });
-
-    await sendAdminAlertToMasterSuperadmin({
-      tenantId,
-      notificationType: "adminCashoutAlert",
-      templateVariables: {
-        tenantName: tenantId,
-      },
-      metadata: {
-        requestId: requestRef.id,
-      },
-    });
-  } catch {
-    // Cashout request creation should not fail if notifications fail.
-  }
-  });
-
-  return requestRef.id;
+    await sendNotificationToUser({ tenantId, userId, notificationType, templateVariables: variables, metadata: { requestId } });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
 }
 
-export async function listCashoutRequests(args?: {
-  tenantId?: string;
-  requesterUserId?: string;
-}): Promise<CashoutRequest[]> {
-  if (args?.requesterUserId) {
-    const snap = await getDocs(
-      query(collection(db, "cashoutRequests"), where("requesterUserId", "==", args.requesterUserId))
-    );
-
-    const records = snap.docs
-      .map((entry) => mapCashoutRequestDoc(entry.id, entry.data() as Record<string, unknown>))
-      .filter((entry) => !args.tenantId || entry.tenantId === args.tenantId);
-
-    return records.sort((a, b) => {
-      if (a.status === "pending" && b.status !== "pending") return -1;
-      if (a.status !== "pending" && b.status === "pending") return 1;
-      return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-    });
-  }
-
-  if (args?.tenantId) {
-    const snap = await getDocs(query(collection(db, "cashoutRequests"), where("tenantId", "==", args.tenantId)));
-    return snap.docs
-      .map((entry) => mapCashoutRequestDoc(entry.id, entry.data() as Record<string, unknown>))
-      .sort((a, b) => {
-        if (a.status === "pending" && b.status !== "pending") return -1;
-        if (a.status !== "pending" && b.status === "pending") return 1;
-        return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-      });
-  }
-
-  const snap = await getDocs(collection(db, "cashoutRequests"));
-  return snap.docs
-    .map((entry) => mapCashoutRequestDoc(entry.id, entry.data() as Record<string, unknown>))
-    .sort((a, b) => {
-      if (a.status === "pending" && b.status !== "pending") return -1;
-      if (a.status !== "pending" && b.status === "pending") return 1;
-      return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-    });
+export async function createCashoutRequest(args: { tenantId: string; requesterUserId: string; requesterName: string; creditsRequested: number; requestComment?: string }): Promise<string> {
+  const result = await call<{ requestId: string; payoutAmountRs: number }>("submitMemberCashout", { ...args, operationId: crypto.randomUUID() });
+  await notifyCashout(args.tenantId, args.requesterUserId, "cashoutRequested", { recipientName: args.requesterName, creditsRequested: args.creditsRequested, payoutAmountRs: result.payoutAmountRs }, result.requestId);
+  try {
+    await sendAdminAlertToMasterSuperadmin({ tenantId: args.tenantId, notificationType: "adminCashoutAlert", templateVariables: { tenantName: args.tenantId }, metadata: { requestId: result.requestId } });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
+  return result.requestId;
 }
 
-export async function listCashoutRequestsForUserContext(args: {
-  userIds: string[];
-  tenantId?: string;
-}): Promise<CashoutRequest[]> {
-  const normalizedIds = Array.from(new Set(args.userIds.map((id) => id.trim()).filter(Boolean)));
-  if (normalizedIds.length === 0) {
-    return [];
-  }
-
-  const snapshots = await Promise.all(
-    normalizedIds.map((requesterUserId) => listCashoutRequests({ requesterUserId, tenantId: args.tenantId }))
-  );
-
-  const deduped = snapshots.flat().reduce<CashoutRequest[]>((acc, item) => {
-    if (!acc.some((existing) => existing.id === item.id)) {
-      acc.push(item);
-    }
-    return acc;
-  }, []);
-
-  return deduped.sort((a, b) => {
-    if (a.status === "pending" && b.status !== "pending") return -1;
-    if (a.status !== "pending" && b.status === "pending") return 1;
-    return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-  });
+async function requestContext(collectionName: string, requestId: string): Promise<Record<string, unknown> & { tenantId: string }> {
+  const snapshot = await getDoc(doc(db, collectionName, requestId.trim()));
+  if (!snapshot.exists()) throw new Error("Request not found.");
+  const row = snapshot.data();
+  const tenantId = text(row.tenantId);
+  if (!tenantId) throw new Error("Request studio is missing.");
+  return { ...row, tenantId };
 }
 
-export async function approveCashoutRequest(args: {
-  requestId: string;
-  approvedBy: string;
-  comment?: string;
-}): Promise<void> {
-  const requestRef = doc(db, "cashoutRequests", args.requestId);
-  let requesterUserId = "";
-  let tenantId = "";
-  let requesterName = "User";
-  let payoutAmountRs = 0;
-  let payoutReference = "";
-
-  await runTransaction(db, async (transaction) => {
-    const requestSnap = await transaction.get(requestRef);
-    if (!requestSnap.exists()) {
-      throw new Error("Cashout request not found.");
-    }
-
-    const requestData = requestSnap.data() as Record<string, unknown>;
-    const status = String(requestData.status ?? "pending");
-    requesterUserId = String(requestData.requesterUserId ?? "").trim();
-    tenantId = String(requestData.tenantId ?? "").trim();
-    requesterName = String(requestData.requesterName ?? "User").trim() || "User";
-    payoutAmountRs = Number(requestData.payoutAmountRs ?? 0);
-    payoutReference = `placeholder_${args.requestId}`;
-
-    if (status !== "pending") {
-      throw new Error(`Cannot approve request with status: ${status}`);
-    }
-
-    transaction.update(requestRef, {
-      status: "approved",
-      approvalComment: args.comment?.trim() || "Approved",
-      approvedBy: args.approvedBy,
-      approvedAt: serverTimestamp(),
-      payoutProvider: "razorpay",
-      payoutStatus: "queued_placeholder",
-      payoutReference,
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  if (tenantId && requesterUserId) {
-    try {
-      await sendNotificationToUser({
-        tenantId,
-        userId: requesterUserId,
-        notificationType: "cashoutApproved",
-        templateVariables: {
-          recipientName: requesterName,
-          payoutAmountRs,
-          payoutReference,
-        },
-        metadata: {
-          requestId: args.requestId,
-        },
-      });
-    } catch {
-      // Approval should not fail if notification fails.
-    }
-  }
+export async function approveCashoutRequest(args: { requestId: string; approvedBy: string; comment?: string }): Promise<void> {
+  const row = await requestContext("cashoutRequests", args.requestId);
+  await call("decideMemberCashout", { requestId: args.requestId, tenantId: row.tenantId, decision: "approved", comment: args.comment });
+  await notifyCashout(row.tenantId, text(row.requesterUserId), "cashoutApproved", { recipientName: text(row.requesterName), payoutAmountRs: number(row.payoutAmountRs), payoutReference: `placeholder_${args.requestId}` }, args.requestId);
 }
 
-export async function denyCashoutRequest(args: {
-  requestId: string;
-  deniedBy: string;
-  reason: string;
-}): Promise<void> {
-  const reason = args.reason.trim();
-  if (!reason) {
-    throw new Error("Denial reason is required.");
-  }
-
-  const requestRef = doc(db, "cashoutRequests", args.requestId);
-  let requesterUserId = "";
-  let tenantId = "";
-  let requesterName = "User";
-
-  await runTransaction(db, async (transaction) => {
-    const requestSnap = await transaction.get(requestRef);
-    if (!requestSnap.exists()) {
-      throw new Error("Cashout request not found.");
-    }
-
-    const requestData = requestSnap.data() as Record<string, unknown>;
-    const status = String(requestData.status ?? "pending");
-    requesterUserId = String(requestData.requesterUserId ?? "").trim();
-    tenantId = String(requestData.tenantId ?? "").trim();
-    requesterName = String(requestData.requesterName ?? "User").trim() || "User";
-    if (status !== "pending") {
-      throw new Error(`Cannot deny request with status: ${status}`);
-    }
-
-    const txTenantId = String(requestData.tenantId ?? "").trim();
-    const txRequesterUserId = String(requestData.requesterUserId ?? "").trim();
-    const creditsRequested = Math.floor(Number(requestData.creditsRequested ?? 0));
-
-    if (!txTenantId || !txRequesterUserId || creditsRequested <= 0) {
-      throw new Error("Cashout request data is invalid.");
-    }
-
-    const scopedWalletId = buildWalletId(txRequesterUserId, txTenantId);
-    const scopedWalletRef = doc(db, "wallets", scopedWalletId);
-
-    const scopedSnap = await transaction.get(scopedWalletRef);
-
-    const current = scopedSnap.exists() ? (scopedSnap.data() as Record<string, unknown>) : null;
-
-    if (!current) {
-      throw new Error("Requester wallet not found for refund.");
-    }
-
-    const currentAvailable = toNumber(current.availableCoins);
-    const currentUtilized = toNumber(current.utilizedCoins);
-
-    transaction.set(
-      scopedWalletRef,
-      {
-        availableCoins: currentAvailable + creditsRequested,
-        utilizedCoins: Math.max(0, currentUtilized - creditsRequested),
-        updatedBy: args.deniedBy,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    const refundTxRef = doc(collection(db, "walletTransactions"));
-    transaction.set(refundTxRef, {
-      walletId: scopedWalletId,
-      userId: txRequesterUserId,
-      tenantId: txTenantId,
-      userType: current.userType,
-      userName: String(current.userName ?? requestData.requesterName ?? "User"),
-      transactionType: "credit",
-      reason: `Cashout denied: ${reason}`,
-      source: "cashout",
-      coins: creditsRequested,
-      createdBy: args.deniedBy,
-      createdAt: serverTimestamp(),
-    });
-
-    transaction.update(requestRef, {
-      status: "denied",
-      denialReason: reason,
-      approvalComment: reason,
-      deniedBy: args.deniedBy,
-      deniedAt: serverTimestamp(),
-      refundTransactionId: refundTxRef.id,
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  if (tenantId && requesterUserId) {
-    try {
-      await sendNotificationToUser({
-        tenantId,
-        userId: requesterUserId,
-        notificationType: "cashoutDenied",
-        templateVariables: {
-          recipientName: requesterName,
-          reason,
-        },
-        metadata: {
-          requestId: args.requestId,
-        },
-      });
-    } catch {
-      // Denial should not fail if notification fails.
-    }
-  }
+export async function denyCashoutRequest(args: { requestId: string; deniedBy: string; reason: string }): Promise<void> {
+  const row = await requestContext("cashoutRequests", args.requestId);
+  await call("decideMemberCashout", { requestId: args.requestId, tenantId: row.tenantId, decision: "denied", reason: args.reason });
+  await notifyCashout(row.tenantId, text(row.requesterUserId), "cashoutDenied", { recipientName: text(row.requesterName), reason: args.reason }, args.requestId);
 }
 
-// ========== Coin Request Functions ==========
-
-function mapCoinRequestDoc(id: string, data: Record<string, unknown>): CoinRequest {
+function mapCoinRequest(id: string, data: Record<string, unknown>): CoinRequest {
   return {
-    id,
-    tenantId: String(data.tenantId ?? ""),
-    requesterProfessionalId: String(data.requesterProfessionalId ?? ""),
-    requesterName: String(data.requesterName ?? ""),
-    companyId: String(data.companyId ?? ""),
-    companyName: String(data.companyName ?? ""),
-    amount: toNumber(data.amount),
-    message: typeof data.message === "string" ? data.message : undefined,
-    status: (data.status as CoinRequest["status"]) ?? "pending",
-    approvalComment: typeof data.approvalComment === "string" ? data.approvalComment : undefined,
-    approvedBy: typeof data.approvedBy === "string" ? data.approvedBy : undefined,
-    approvedAt: data.approvedAt as CoinRequest["approvedAt"],
-    deniedBy: typeof data.deniedBy === "string" ? data.deniedBy : undefined,
-    deniedAt: data.deniedAt as CoinRequest["deniedAt"],
-    createdAt: data.createdAt as CoinRequest["createdAt"],
-    updatedAt: data.updatedAt as CoinRequest["updatedAt"],
+    ...data, id, tenantId: text(data.tenantId), requesterProfessionalId: text(data.requesterProfessionalId),
+    requesterName: text(data.requesterName), companyId: text(data.companyId), companyName: text(data.companyName),
+    amount: number(data.amount), status: (data.status as CoinRequest["status"]) ?? "pending",
+    createdAt: data.createdAt as CoinRequest["createdAt"], updatedAt: data.updatedAt as CoinRequest["updatedAt"],
   };
 }
 
-export async function requestCoins(args: {
-  tenantId: string;
-  professionalId: string;
-  professionalName: string;
-  companyId: string;
-  companyName: string;
-  amount: number;
-  message?: string;
-}): Promise<string> {
-  if (args.amount <= 0) {
-    throw new Error("Coin amount must be greater than 0");
-  }
-
-  const coinRequestRef = collection(db, "coinRequests");
-  const docRef = await addDoc(coinRequestRef, {
-    tenantId: args.tenantId,
-    requesterProfessionalId: args.professionalId,
-    requesterName: args.professionalName,
-    companyId: args.companyId,
-    companyName: args.companyName,
-    amount: args.amount,
-    message: args.message || "",
-    status: "pending",
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
+export async function requestCoins(args: { tenantId: string; professionalId: string; professionalName: string; companyId: string; companyName: string; amount: number; message?: string }): Promise<string> {
+  const result = await call<{ requestId: string }>("submitMemberCoinRequest", { ...args, operationId: crypto.randomUUID() });
   try {
-    await sendNotificationToUser({
-      tenantId: args.tenantId,
-      userId: args.professionalId,
-      notificationType: "coinRequestSubmitted",
-      templateVariables: {
-        recipientName: args.professionalName,
-        amount: args.amount,
-      },
-      metadata: {
-        requestId: docRef.id,
-      },
-    });
-  } catch {
-    // Coin request creation should not fail if notification fails.
-  }
+    await sendNotificationToUser({ tenantId: args.tenantId, userId: args.professionalId, notificationType: "coinRequestSubmitted", templateVariables: { recipientName: args.professionalName, amount: args.amount }, metadata: { requestId: result.requestId } });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
+  return result.requestId;
+}
 
-  return docRef.id;
+async function filterCoinRequests(rows: CoinRequest[], allowedIds: string[], kind: "company" | "professional"): Promise<CoinRequest[]> {
+  const current = await actor();
+  const checked = await Promise.all(rows.map(async (row) => {
+    const owner = kind === "company" ? row.companyId : row.requesterProfessionalId;
+    if (!allowedIds.includes(owner) || !row.tenantId || (current.profile.userType !== "superadmin" && owner !== current.uid)) return null;
+    const [company, professional] = await Promise.all([membership(row.companyId, row.tenantId), membership(row.requesterProfessionalId, row.tenantId)]);
+    if (company?.userType !== "company" || professional?.userType !== "professional" || professional.associatedCompanyId !== row.companyId) return null;
+    return row;
+  }));
+  return sortRequests(checked.filter((row): row is CoinRequest => row !== null));
 }
 
 export async function getCoinRequestsForCompany(companyId: string): Promise<CoinRequest[]> {
-  if (!companyId) return [];
-
-  const q = query(
-    collection(db, "coinRequests"),
-    where("companyId", "==", companyId)
-  );
-
-  const snap = await getDocs(q);
-  return snap.docs
-    .map((entry) => mapCoinRequestDoc(entry.id, entry.data() as Record<string, unknown>))
-    .sort((a, b) => {
-      // Sort pending first, then by date descending
-      if (a.status === "pending" && b.status !== "pending") return -1;
-      if (a.status !== "pending" && b.status === "pending") return 1;
-      return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-    });
+  return getCoinRequestsForCompanyContext([companyId]);
 }
-
 export async function getCoinRequestsForCompanyContext(companyIds: string[]): Promise<CoinRequest[]> {
-  const normalizedIds = Array.from(new Set(companyIds.map((id) => id.trim()).filter(Boolean)));
-  if (normalizedIds.length === 0) {
-    return [];
-  }
-
-  const snapshots = await Promise.all(
-    normalizedIds.map((companyId) =>
-      getDocs(query(collection(db, "coinRequests"), where("companyId", "==", companyId)))
-    )
-  );
-
-  const results = snapshots
-    .flatMap((snap) => snap.docs.map((entry) => mapCoinRequestDoc(entry.id, entry.data() as Record<string, unknown>)))
-    .reduce<CoinRequest[]>((acc, item) => {
-      if (!acc.some((existing) => existing.id === item.id)) {
-        acc.push(item);
-      }
-      return acc;
-    }, [])
-    .sort((a, b) => {
-      if (a.status === "pending" && b.status !== "pending") return -1;
-      if (a.status !== "pending" && b.status === "pending") return 1;
-      return toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt);
-    });
-
-  return results;
+  const ids = [...new Set(companyIds.map(text).filter(Boolean))];
+  const snapshots = await Promise.all(ids.map((id) => getDocs(query(collection(db, "coinRequests"), where("companyId", "==", id)))));
+  const rows = snapshots.flatMap((snapshot) => snapshot.docs.map((row) => mapCoinRequest(row.id, row.data())));
+  return filterCoinRequests([...new Map(rows.map((row) => [row.id, row])).values()], ids, "company");
 }
-
 export async function getCoinRequestsForProfessional(professionalId: string): Promise<CoinRequest[]> {
-  if (!professionalId) return [];
-
-  const q = query(
-    collection(db, "coinRequests"),
-    where("requesterProfessionalId", "==", professionalId)
-  );
-
-  const snap = await getDocs(q);
-  return snap.docs
-    .map((entry) => mapCoinRequestDoc(entry.id, entry.data() as Record<string, unknown>))
-    .sort((a, b) => toTransactionMillis(b.createdAt) - toTransactionMillis(a.createdAt));
+  if (!professionalId.trim()) return [];
+  const snapshot = await getDocs(query(collection(db, "coinRequests"), where("requesterProfessionalId", "==", professionalId)));
+  return filterCoinRequests(snapshot.docs.map((row) => mapCoinRequest(row.id, row.data())), [professionalId], "professional");
 }
-
-export async function approveCoinRequest(args: {
-  requestId: string;
-  approvedBy: string;
-  comment?: string;
-}): Promise<void> {
-  const requestRef = doc(db, "coinRequests", args.requestId);
-  const requestSnap = await getDoc(requestRef);
-
-  if (!requestSnap.exists()) {
-    throw new Error("Coin request not found");
-  }
-
-  const requestData = requestSnap.data() as Record<string, unknown>;
-  const status = requestData.status as string;
-
-  if (status !== "pending") {
-    throw new Error(`Cannot approve request with status: ${status}`);
-  }
-
-  const companyId = String(requestData.companyId ?? "");
-  const professionalId = String(requestData.requesterProfessionalId ?? "");
-  const amount = toNumber(requestData.amount);
-  const tenantId = String(requestData.tenantId ?? "").trim();
-  const requesterName = String(requestData.requesterName ?? "User").trim() || "User";
-
-  if (amount <= 0) {
-    throw new Error("Invalid coin amount");
-  }
-
-  // Transfer coins from company to professional
-  await transferCoins({
-    fromUserId: companyId,
-    toUserId: professionalId,
-    tenantId: String(requestData.tenantId ?? ""),
-    amount: amount,
-    reason: `Coin request approved: ${String(requestData.requesterName ?? "")}`,
-    transactionType: "transfer",
-    initiatedBy: args.approvedBy,
-  });
-
-  // Update request status
-  await updateDoc(requestRef, {
-    status: "approved",
-    approvedBy: args.approvedBy,
-    approvalComment: args.comment || "",
-    approvedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  if (tenantId && professionalId) {
-    try {
-      await sendNotificationToUser({
-        tenantId,
-        userId: professionalId,
-        notificationType: "coinRequestApproved",
-        templateVariables: {
-          recipientName: requesterName,
-          amount,
-        },
-        metadata: {
-          requestId: args.requestId,
-        },
-      });
-    } catch {
-      // Approval should not fail if notification fails.
-    }
-  }
+export async function approveCoinRequest(args: { requestId: string; approvedBy: string; comment?: string }): Promise<void> {
+  const row = await requestContext("coinRequests", args.requestId);
+  await call("decideMemberCoinRequest", { tenantId: row.tenantId, requestId: args.requestId, decision: "approved", comment: args.comment });
+  try {
+    await sendNotificationToUser({ tenantId: row.tenantId, userId: text(row.requesterProfessionalId), notificationType: "coinRequestApproved", templateVariables: { recipientName: text(row.requesterName), amount: number(row.amount) }, metadata: { requestId: args.requestId } });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
 }
-
-export async function denyCoinRequest(args: {
-  requestId: string;
-  deniedBy: string;
-  reason?: string;
-}): Promise<void> {
-  const requestRef = doc(db, "coinRequests", args.requestId);
-  const requestSnap = await getDoc(requestRef);
-
-  if (!requestSnap.exists()) {
-    throw new Error("Coin request not found");
-  }
-
-  const requestData = requestSnap.data() as Record<string, unknown>;
-  const status = requestData.status as string;
-  const tenantId = String(requestData.tenantId ?? "").trim();
-  const professionalId = String(requestData.requesterProfessionalId ?? "").trim();
-  const requesterName = String(requestData.requesterName ?? "User").trim() || "User";
-  const denialReason = args.reason || "Request denied";
-
-  if (status !== "pending") {
-    throw new Error(`Cannot deny request with status: ${status}`);
-  }
-
-  await updateDoc(requestRef, {
-    status: "denied",
-    deniedBy: args.deniedBy,
-    approvalComment: denialReason,
-    deniedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  if (tenantId && professionalId) {
-    try {
-      await sendNotificationToUser({
-        tenantId,
-        userId: professionalId,
-        notificationType: "coinRequestDenied",
-        templateVariables: {
-          recipientName: requesterName,
-          reason: denialReason,
-        },
-        metadata: {
-          requestId: args.requestId,
-        },
-      });
-    } catch {
-      // Denial should not fail if notification fails.
-    }
-  }
-}
-
-async function transferCoins(args: {
-  fromUserId: string;
-  toUserId: string;
-  tenantId: string;
-  amount: number;
-  reason: string;
-  transactionType: "transfer";
-  initiatedBy: string;
-}): Promise<void> {
-  if (args.amount <= 0) {
-    throw new Error("Transfer amount must be greater than 0");
-  }
-
-  const fromWalletId = buildWalletId(args.fromUserId, args.tenantId);
-  const toWalletId = buildWalletId(args.toUserId, args.tenantId);
-  const fromWalletRef = doc(db, "wallets", fromWalletId);
-  const toWalletRef = doc(db, "wallets", toWalletId);
-
-  await runTransaction(db, async (transaction) => {
-    const [fromSnap, toSnap] = await Promise.all([
-      transaction.get(fromWalletRef),
-      transaction.get(toWalletRef),
-    ]);
-
-    const fromData = fromSnap.exists() ? (fromSnap.data() as Record<string, unknown>) : null;
-    const toData = toSnap.exists() ? (toSnap.data() as Record<string, unknown>) : null;
-
-    if (!fromData) {
-      throw new Error("Sender wallet not found");
-    }
-
-    if (!toData) {
-      throw new Error("Recipient wallet not found");
-    }
-
-    const fromAvailable = toNumber(fromData.availableCoins);
-    const toAvailable = toNumber(toData.availableCoins);
-
-    if (fromAvailable < args.amount) {
-      throw new Error("Insufficient coins for transfer");
-    }
-
-    transaction.set(
-      fromWalletRef,
-      {
-        availableCoins: fromAvailable - args.amount,
-        utilizedCoins: toNumber(fromData.utilizedCoins) + args.amount,
-        updatedBy: args.initiatedBy,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    transaction.set(
-      toWalletRef,
-      {
-        availableCoins: toAvailable + args.amount,
-        updatedBy: args.initiatedBy,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    const senderTxRef = doc(collection(db, "walletTransactions"));
-    transaction.set(senderTxRef, {
-      walletId: fromWalletId,
-      userId: args.fromUserId,
-      tenantId: fromData.tenantId,
-      userType: fromData.userType,
-      userName: fromData.userName,
-      transactionType: "sent",
-      coins: args.amount,
-      reason: args.reason,
-      createdBy: args.initiatedBy,
-      createdAt: serverTimestamp(),
-    });
-
-    const recipientTxRef = doc(collection(db, "walletTransactions"));
-    transaction.set(recipientTxRef, {
-      walletId: toWalletId,
-      userId: args.toUserId,
-      tenantId: toData.tenantId,
-      userType: toData.userType,
-      userName: toData.userName,
-      transactionType: "received",
-      coins: args.amount,
-      reason: args.reason,
-      createdBy: args.initiatedBy,
-      createdAt: serverTimestamp(),
-    });
-  });
+export async function denyCoinRequest(args: { requestId: string; deniedBy: string; reason?: string }): Promise<void> {
+  const row = await requestContext("coinRequests", args.requestId);
+  await call("decideMemberCoinRequest", { tenantId: row.tenantId, requestId: args.requestId, decision: "denied", comment: args.reason });
+  try {
+    await sendNotificationToUser({ tenantId: row.tenantId, userId: text(row.requesterProfessionalId), notificationType: "coinRequestDenied", templateVariables: { recipientName: text(row.requesterName), reason: args.reason || "Request denied" }, metadata: { requestId: args.requestId } });
+  } catch { /* Notification delivery must not change a committed wallet result. */ }
 }

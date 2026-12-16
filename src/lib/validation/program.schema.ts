@@ -230,6 +230,9 @@ export function validateProgramForm(
   if (values.published && values.visibility === "public" && !options?.isSuperAdmin && !values.listingPackageId.trim()) {
     errors.listingPackageId = "Select a listing package to make this program visible in the public catalogue.";
   }
+  if (values.published && values.visibility === "private" && values.promoted) {
+    errors.form = "Private programs cannot be promoted.";
+  }
 
   if (mode === "publish") {
     if (values.status === "archived") {

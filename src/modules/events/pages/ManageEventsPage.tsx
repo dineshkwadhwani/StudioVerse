@@ -17,6 +17,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import { tenantAssetPath } from "@/lib/tenant/assets";
 import styles from "@/modules/programs/pages/ManageProgramsPage.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import { creatorEditHref } from "@/modules/resources/catalog-edit";
 
 type Props = {
   config: TenantConfig;
@@ -311,7 +312,7 @@ export default function ManageEventsPage({ config, showHeader = true, searchQuer
                             <button
                               type="button"
                               className={styles.primaryButton}
-                              onClick={() => router.push("/admin")}
+                              onClick={() => router.push(creatorEditHref(tenantId, "event", item.id))}
                             >
                               Edit
                             </button>

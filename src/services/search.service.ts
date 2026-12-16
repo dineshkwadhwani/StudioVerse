@@ -6,6 +6,7 @@ import type { ProgramRecord } from "@/types/program";
 import type { EventRecord } from "@/types/event";
 import type { AssessmentRecord } from "@/types/assessment";
 import type { ManageUserRole } from "@/services/manage-users.service";
+import { requestUserDirectory } from "@/services/user-directory.service";
 
 function toLowerSafe(value: unknown): string {
   return typeof value === "string" ? value.toLowerCase() : "";
@@ -110,35 +111,6 @@ export type UserSearchResult = {
   associatedProfessionalId: string | null;
 };
 
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string");
-}
-
-function mapUserDoc(id: string, data: Record<string, unknown>): UserSearchResult {
-  const userType = (data.userType ?? data.profileType ?? data.role) as string | undefined;
-  return {
-    id,
-    userType: (userType === "company" || userType === "professional" ? userType : "individual") as ManageUserRole,
-    fullName: typeof data.fullName === "string" ? data.fullName : "",
-    email: typeof data.email === "string" ? data.email : "",
-    professionalHeadline: typeof data.professionalHeadline === "string" ? data.professionalHeadline : "",
-    bio: typeof data.bio === "string" ? data.bio : "",
-    expertiseAreas: toStringArray(data.expertiseAreas),
-    certifications: toStringArray(data.certifications),
-    profilePhotoUrl:
-      typeof data.profilePhotoUrl === "string" ? data.profilePhotoUrl : null,
-    associatedCompanyId:
-      typeof data.associatedCompanyId === "string" && data.associatedCompanyId
-        ? data.associatedCompanyId
-        : null,
-    associatedProfessionalId:
-      typeof data.associatedProfessionalId === "string" && data.associatedProfessionalId
-        ? data.associatedProfessionalId
-        : null,
-  };
-}
-
 export async function searchUsers(args: {
   tenantId: string;
   queryString: string;
@@ -149,29 +121,11 @@ export async function searchUsers(args: {
   const tokens = tokenize(args.queryString);
   if (tokens.length === 0) return [];
 
-  const snapshot = await getDocs(
-    query(collection(db, "users"), where("tenantId", "==", args.tenantId))
-  );
-  const records = snapshot.docs.map((row) => mapUserDoc(row.id, row.data()));
-
-  return records.filter((user) => {
-    if (user.id === args.excludeUserId) return false;
-    if (user.userType !== args.targetUserType) return false;
-    if (args.enforceUnassociated) {
-      if (user.associatedProfessionalId) return false;
-      if (user.associatedCompanyId) return false;
-    }
-    return matchesAny(
-      [
-        user.fullName,
-        user.professionalHeadline,
-        user.bio,
-        ...user.expertiseAreas,
-        ...user.certifications,
-      ],
-      tokens
-    );
+  const users = await requestUserDirectory<UserSearchResult>({
+    tenantId: args.tenantId, queryString: args.queryString, targetUserType: args.targetUserType,
   });
+  return users.filter((user) => user.id !== args.excludeUserId &&
+    (!args.enforceUnassociated || (!user.associatedCompanyId && !user.associatedProfessionalId)));
 }
 
 export type TenantSearchConfig = {

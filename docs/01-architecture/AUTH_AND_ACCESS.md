@@ -5,10 +5,13 @@ Sources: `src/services/auth.service.ts`, `src/modules/auth/components/LoginRegis
 
 ## 1. Identities and roles
 
-- One Supabase auth user per email; one `public.users` profile row per auth user (`users.id = auth.users.id`, `email` unique). An email can belong to **one studio only** (`users.tenant_id`); superadmins may sign in anywhere.
+- One Supabase auth user and shared `public.users` profile per email. Test-stage multi-studio support stores each studio role and status in `tenant_memberships`; the original `users.tenant_id` is not the membership authority.
+- Migrations `20260101000009` through `20260101000015` have been applied to the test database only. Synthetic end-to-end checks verified shared identity and studio-scoped roles, wallets, transactions and assessment attempts; do not deploy to production until the remaining workflows are verified.
+- Admin studio-role, status and association edits target the selected membership. Some legacy consumers still read those fields from `users` and require verification before production.
+- Legacy pending cohort links are not backfilled. Historical treasury utilization may require reconciliation, and cashout approval still queues a payout placeholder rather than sending a payout.
 - Internal roles (stable; `STUDIO_ROLES` in `src/lib/auth/types.ts`): `superadmin`, `company`, `professional`, `individual`. UI labels come from tenant config (`roles.*`, e.g. Coaching: Coaching Company / Coach / Coachee; Training: Training Company / Trainer / Learner; Recruitment: Recruitment Agency / Recruiter / Candidate).
 - Self-registration is limited to `company`, `professional`, `individual` (`REGISTERABLE_ROLES`). Superadmins are created only by a trusted path (section 6). Superadmin profiles use `tenant_id = 'platform'`.
-- `users.status` (`active`/`inactive`) is checked by server functions (`requireSuperadmin`, `assertContentManager`) but **not** by the proxy.
+- `users.status` (`active`/`inactive`) is checked during session bootstrap and by the proxy and server functions.
 
 ## 2. Studio sign-in (`/{tenant}/auth`, `LoginRegisterModal`)
 
@@ -61,17 +64,22 @@ Company/professional-created users are invited (`invitations` table, or created 
 
 ## 5. `POST /api/auth/session`
 
-Request `{ tenantId }` (a studio id or `platform`); caller identified by `requireAuthUser` (Bearer token, else cookie session). Steps: reject unknown studio (400) → load profile by `auth.uid` → if none, `claim_invitation` → `no-profile` if still none → platform requires superadmin → non-superadmin must match `tenant_id` else `wrong-studio` → update `last_login_at` → return `{ status:'ok', profile:{ id, tenantId, role, name, email, phone }, claimed }`. Types: `SessionBootstrapResult` in `src/lib/auth/types.ts`. Uses the service-role client.
+Request `{ tenantId }` (a studio id or `platform`); caller identified by `requireAuthUser` (Bearer token, else cookie session). Steps: reject unknown studio (400) → load profile by `auth.uid` → if none, `claim_invitation` → `no-profile` if still none → reject inactive profiles → platform requires superadmin → non-superadmin must match `tenant_id` else `wrong-studio` → update `last_login_at` → return `{ status:'ok', profile:{ id, tenantId, role, name, email, phone }, claimed }`. Types: `SessionBootstrapResult` in `src/lib/auth/types.ts`. Uses the service-role client.
 
 ## 6. Server-side identity helpers
 
 | Helper | Use |
 |---|---|
 | `src/lib/supabase/server.ts` `createSupabaseServerClient()` | Cookie-bound client for route handlers/server components. |
-| `src/lib/supabase/proxy.ts` `resolveProxyAuth(request)` | In `proxy.ts`: validates the session with `auth.getUser()` (not just decoding cookies), reads `users.user_type` under RLS, returns `{ role, applyCookies }` so refreshed cookies are copied to the response. |
+| `src/lib/supabase/proxy.ts` `resolveProxyAuth(request, tenantId)` | In `proxy.ts`: validates the session with `auth.getUser()` (not just decoding cookies), reads the user's role and tenant under RLS, and permits non-superadmins only in their assigned tenant. Returns `{ role, applyCookies }` so refreshed cookies are copied to the response. |
 | `src/lib/auth/server.ts` `requireAuthUser(request)` | Bearer access token (validated via admin `auth.getUser(token)`) or cookie session. |
 | `src/lib/supabase/admin.ts` / `src/server/db.ts` | Service-role client / document store (bypasses RLS; server only). |
 | `src/server/auth-admin.ts` | `ensureAuthUserByEmail` (create confirmed user or reuse), `deleteAuthUser` (cleanup on failure). |
+
+Assignment contact lookup uses `POST /api/users/directory` with `mode: "assignment-contact"`.
+It verifies an active membership in the selected studio and matches an exact email or the
+last ten phone digits. Company and professional members can find active studio members;
+individuals can find only themselves. It does not depend on general directory search settings.
 
 ## 7. Route protection matrix (`src/proxy.ts`)
 
@@ -102,7 +110,7 @@ Other studio routes (`profile`, `messages`, `search`, `development-plan`, `manag
 1. **Proxy** — navigation guard above (tenant host rewrite, role redirect).
 2. **RLS** — all data access from the browser uses the user's JWT; policies use `app.is_superadmin()/is_company()/is_professional()`; `guard_user_columns` blocks self privilege escalation (role, tenant, email). See `DATABASE_SPECIFICATION.md` §4.
 3. **Server functions / API routes** — trusted logic re-derives the caller from the token and loads the profile with the service role (`FnCaller.profile`), then enforces role, status and tenant match. See `API_AND_SERVER_FUNCTIONS_REFERENCE.md`.
-4. **Tenant isolation** — profile `tenant_id` must equal the studio at sign-in; functions compare `actor.tenantId` with the request `tenantId`.
+4. **Tenant isolation** — sign-in and trusted functions resolve an active membership for the requested studio. The test-stage database changes require further RLS and end-to-end verification before isolation can be relied upon in production.
 
 ## 9. Environment variables (names only)
 
@@ -111,5 +119,4 @@ Other studio routes (`profile`, `messages`, `search`, `development-plan`, `manag
 ## 10. Known gaps (for follow-up, not documented as features)
 
 - Proxy covers only the routes in §7; other authenticated pages rely on client checks.
-- `users.status = inactive` is not enforced in the proxy or in `/api/auth/session`.
 - `src/services/firebase.ts` still calls `initializeApp` with `NEXT_PUBLIC_FIREBASE_*` (a stub handle for the shim); no Firebase Auth is used.

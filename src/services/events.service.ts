@@ -183,6 +183,7 @@ function sanitizePayload(input: EventWriteInput): Record<string, unknown> {
     categoryName: nullToUndef(input.categoryName),
     subCategoryId: nullToUndef(input.subCategoryId),
     subCategoryName: nullToUndef(input.subCategoryName),
+    topicIds: input.topicIds,
     language: input.language,
     eventType: input.eventType,
     eventSource: input.eventSource,

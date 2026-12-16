@@ -19,9 +19,11 @@ import {
   validateThumbnailFile,
 } from "@/services/programs.service";
 import {
+  approveProgramPromotionRequest,
   chargePromotionRequestOnSubmission,
   denyProgramPromotionRequest,
 } from "@/services/programPromotionRequests.service";
+import { approveListingRequest } from "@/services/listingRequests.service";
 import { listActivePromotionPackagesForTenant } from "@/services/promotionPackages.service";
 import { listActiveListingPackagesForTenant } from "@/services/listingPackages.service";
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
@@ -464,11 +466,15 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
       };
       console.log("[ProgramsSection] Save program - Category debug:", JSON.stringify(debugInfo, null, 2));
       
+      const approveListing = !isExisting && isSuperAdmin && payload.listingStatus === "approved";
+      const approvePromotion = !isExisting && isSuperAdmin && payload.promotionStatus === "promoted";
       const savePayload = {
         ...payload,
         categoryName,
         subCategoryName,
         topicIds: formValues.topicIds ?? [],
+        ...(approveListing ? { listingStatus: "requested" as const, status: "draft" as const, publicationState: "pending_publication_review" as const } : {}),
+        ...(approvePromotion ? { promoted: false, promotionStatus: "requested" as const } : {}),
       };
       console.log("[ProgramsSection] Payload being sent to saveProgram:", JSON.stringify(savePayload, (k, v) => typeof v === 'object' ? '[object]' : v, 2));
       
@@ -477,6 +483,17 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
         mode,
         isExisting,
       );
+
+      if (approveListing || approvePromotion) {
+        setFormValues(nextFormValues);
+        const operatorId = auth.currentUser?.uid ?? "";
+        try {
+          if (approveListing) await approveListingRequest({ resourceType: "program", id: nextId, operatorId });
+          if (approvePromotion) await approveProgramPromotionRequest({ programId: nextId, operatorId });
+        } catch {
+          throw new Error("Program was saved, but placement approval failed. Use the approval queue to retry.");
+        }
+      }
 
       if (payload.promotionStatus === "requested" && nextId) {
         const operatorId = auth.currentUser?.uid ?? "system";

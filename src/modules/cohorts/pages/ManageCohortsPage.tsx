@@ -150,17 +150,20 @@ export default function ManageCohortsPage({ tenantConfig }: Props) {
           profileId: storedProfileId ?? undefined,
         });
 
-        if (!profile || (profile.userType !== "company" && profile.userType !== "professional")) {
+        if (!profile) {
+          throw new Error("Unable to resolve your profile.");
+        }
+        const creatorDoc = await getUserById(firebaseUser.uid, tenantId);
+        if (!creatorDoc || (creatorDoc.userType !== "company" && creatorDoc.userType !== "professional")) {
           throw new Error(`Cohort Management is available only for ${tenantConfig.roles.company} and ${tenantConfig.roles.professional} users.`);
         }
 
-        const creatorDoc = await getUserById(profile.userId);
         const creatorProfile: CreatorProfile = {
-          id: creatorDoc?.id ?? profile.id,
-          role: profile.userType,
-          tenantId: profile.tenantId,
+          id: creatorDoc.id,
+          role: creatorDoc.userType,
+          tenantId,
           fullName: profile.fullName,
-          associatedCompanyId: creatorDoc?.associatedCompanyId,
+          associatedCompanyId: creatorDoc.associatedCompanyId,
         };
 
         setCreator(creatorProfile);

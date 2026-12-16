@@ -26,6 +26,11 @@ export function resolveTenantByHost(host: string): TenantConfig | undefined {
   });
 }
 
+export function resolveTenantForLocation(pathname: string, hostname: string): TenantConfig | undefined {
+  const firstSegment = pathname.split("/")[1];
+  return TENANT_CONFIGS.find((tenant) => tenant.id === firstSegment) ?? resolveTenantByHost(hostname);
+}
+
 export function isTenantRootPath(pathname: string): boolean {
   return TENANT_CONFIGS.some((tenant) => pathname === `/${tenant.id}` || pathname.startsWith(`/${tenant.id}/`));
 }

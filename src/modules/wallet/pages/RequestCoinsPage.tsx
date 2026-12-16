@@ -3,10 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { doc, getDoc } from "@/lib/db/firestore";
-import { db } from "@/services/firebase";
 import { getUserById } from "@/services/manage-users.service";
-import { getUserProfile } from "@/services/profile.service";
 import { requestCoins } from "@/services/wallet.service";
 import type { TenantConfig } from "@/types/tenant";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
@@ -38,10 +35,7 @@ export default function RequestCoinsPage({ tenantConfig }: RequestCoinsPageProps
       }
 
       try {
-        const profile = await getUserProfile({
-          userId: firebaseUser.uid,
-          tenantId: tenantConfig.id,
-        });
+        const profile = await getUserById(firebaseUser.uid, tenantConfig.id);
 
         if (!profile) {
           throw new Error("User profile not found");
@@ -54,20 +48,7 @@ export default function RequestCoinsPage({ tenantConfig }: RequestCoinsPageProps
         setUserId(firebaseUser.uid);
         setUserName(profile.fullName || "Professional");
 
-        const userDocSnap = await getDoc(doc(db, "users", firebaseUser.uid));
-        const userData = userDocSnap.data() as Record<string, unknown> | undefined;
-
-        const primaryCompanyId =
-          typeof userData?.associatedCompanyId === "string" ? userData.associatedCompanyId.trim() : "";
-        const additionalCompanyIds = Array.isArray(userData?.associatedCompanyIds)
-          ? (userData?.associatedCompanyIds as unknown[])
-              .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-              .filter((entry) => entry.length > 0)
-          : [];
-
-        const allCompanyIds = Array.from(
-          new Set([primaryCompanyId, ...additionalCompanyIds].filter(Boolean))
-        );
+        const allCompanyIds = [profile.associatedCompanyId?.trim()].filter((id): id is string => Boolean(id));
 
         if (allCompanyIds.length === 0) {
           throw new Error("Not associated with a company");
@@ -75,8 +56,8 @@ export default function RequestCoinsPage({ tenantConfig }: RequestCoinsPageProps
 
         const resolvedCompanies = await Promise.all(
           allCompanyIds.map(async (id) => {
-            const record = await getUserById(id);
-            if (!record) return null;
+            const record = await getUserById(id, tenantConfig.id);
+            if (!record || record.userType !== "company") return null;
             return {
               id: record.uid || record.userId || record.id,
               name: record.companyName || record.fullName || "Your Company",

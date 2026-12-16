@@ -100,6 +100,7 @@ export type DevelopmentPlanRecord = {
   objectives: DevelopmentObjectiveRecord[];
   items: DevelopmentPlanItemRecord[];
   summary: DevelopmentPlanSummary;
+  coinsDeducted?: number;
   finalizedAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

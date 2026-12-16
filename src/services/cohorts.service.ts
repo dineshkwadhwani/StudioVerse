@@ -5,12 +5,10 @@ import {
   getDocs,
   query,
   serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
-  writeBatch,
 } from "@/lib/db/firestore";
 import { db } from "@/services/firebase";
+import { auth } from "@/lib/auth/client";
 import { sendNotificationEmail } from "@/services/notification.service";
 import {
   getUserById,
@@ -109,52 +107,34 @@ function mapUserToCohortMember(id: string, data: UserDocData): CohortMemberUser 
   };
 }
 
-function computeStatus(memberCount: number, professionalId?: string | null): CohortStatus {
-  if (memberCount >= 2 && professionalId) {
-    return "active";
-  }
-
-  return "inactive";
-}
-
-async function listUsersByTenant(tenantId: string): Promise<ManagedUserRecord[]> {
-  const snap = await getDocs(query(collection(db, "users"), where("tenantId", "==", tenantId)));
-
-  return snap.docs.map((row) => {
-    const data = row.data() as Record<string, unknown>;
-
-    const firstName = toStringValue(data.firstName);
-    const lastName = toStringValue(data.lastName);
-    const fullName =
-      toStringValue(data.fullName || data.name) || `${firstName} ${lastName}`.trim();
-
-    return {
-      id: row.id,
-      userId: toStringValue(data.userId || data.uid || row.id),
-      tenantId: toStringValue(data.tenantId),
-      userType:
-        toStringValue(data.userType || data.profileType || data.role) === "professional"
-          ? "professional"
-          : "individual",
-      status: toStringValue(data.status) === "inactive" ? "inactive" : "active",
-      firstName,
-      lastName,
-      fullName,
-      email: normalizeEmail(toStringValue(data.email)),
-      phoneE164: normalizePhone(toStringValue(data.phoneE164 || data.phone)),
-      associatedProfessionalId: toStringValue(data.associatedProfessionalId) || null,
-      associatedCompanyId: toStringValue(data.associatedCompanyId) || undefined,
-      companyName: toStringValue(data.companyName) || undefined,
-      createdByUserId: toStringValue(data.createdByUserId) || undefined,
-      createdByRole: toStringValue(data.createdByRole) || undefined,
-      createdAt: data.createdAt as ManagedUserRecord["createdAt"],
-      updatedAt: data.updatedAt as ManagedUserRecord["updatedAt"],
-    } as ManagedUserRecord;
-  });
-}
-
 function dedupeStrings(values: string[]): string[] {
   return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
+}
+
+async function findTenantIndividuals(
+  tenantId: string,
+  contacts: Array<{ email: string; phoneE164: string }>,
+): Promise<ManagedUserRecord[]> {
+  const emails = dedupeStrings(contacts.map((contact) => normalizeEmail(contact.email)));
+  const phones = dedupeStrings(contacts.map((contact) => normalizePhone(contact.phoneE164)));
+  const snapshots = await Promise.all([
+    ...emails.map((email) => getDocs(query(collection(db, "users"), where("email", "==", email)))),
+    ...phones.map((phone) => getDocs(query(collection(db, "users"), where("phoneE164", "==", phone)))),
+  ]);
+  const candidates = new Set<string>();
+  for (const snapshot of snapshots) {
+    for (const row of snapshot.docs) {
+      candidates.add(row.id);
+    }
+  }
+  const resolved = await Promise.all(Array.from(candidates, async (id) => {
+    const user = await getUserById(id, tenantId);
+    if (!user || user.userType !== "individual" || user.status !== "active" || user.tenantId !== tenantId) {
+      return null;
+    }
+    return user as ManagedUserRecord;
+  }));
+  return resolved.filter((entry): entry is ManagedUserRecord => entry !== null);
 }
 
 async function resolveNewIndividuals(args: {
@@ -173,7 +153,7 @@ async function resolveNewIndividuals(args: {
     return { existingUserIds: [], existingInvitationIds: [], toCreateInvitations: [] };
   }
 
-  const tenantUsers = await listUsersByTenant(args.tenantId);
+  const tenantUsers = await findTenantIndividuals(args.tenantId, args.pending);
   const pendingInvitationsSnap = await getDocs(
     query(
       collection(db, "invitations"),
@@ -200,9 +180,7 @@ async function resolveNewIndividuals(args: {
 
     const matchedUser = tenantUsers.find(
       (user) =>
-        user.userType === "individual" &&
-        user.status === "active" &&
-        (user.email === email || user.phoneE164 === phoneE164)
+        normalizeEmail(user.email) === email || normalizePhone(user.phoneE164) === phoneE164
     );
 
     if (matchedUser) {
@@ -282,6 +260,7 @@ export async function listIndividualsForCohortScope(args: {
   }
 
   return listManagedUsersForProfessional({
+    tenantId: args.tenantId,
     professionalId: args.professionalId,
   }).then((rows) => rows.filter((row) => row.userType === "individual" && row.status === "active"));
 }
@@ -312,11 +291,10 @@ export async function searchIndividualsForCohort(args: {
 
   // Fallback for professional search: include active tenant individuals in same company scope
   // so existing users remain discoverable even before explicit professional back-association.
-  const tenantUsers = await listUsersByTenant(args.tenantId);
+  const tenantUsers = await findTenantIndividuals(args.tenantId, [{ email: normalized, phoneE164: normalizedPhone }]);
   const fallbackMatches = tenantUsers
-    .filter((user) => user.userType === "individual" && user.status === "active")
     .filter((user) => !args.companyId || user.associatedCompanyId === args.companyId)
-    .filter((user) => user.email === normalized || normalizePhone(user.phoneE164) === normalizedPhone);
+    .filter((user) => normalizeEmail(user.email) === normalized || normalizePhone(user.phoneE164) === normalizedPhone);
 
   return fallbackMatches;
 }
@@ -389,12 +367,16 @@ export async function getCohortDetail(cohortId: string): Promise<CohortDetail | 
 
   const users = await Promise.all(
     memberRows.map(async (member) => {
-      const userSnap = await getDoc(doc(db, "users", member.individualUserId));
-      if (!userSnap.exists()) {
-        return null;
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(member.individualUserId)) {
+        const userSnap = await getDoc(doc(db, "users", member.individualUserId));
+        if (userSnap.exists()) {
+          return mapUserToCohortMember(userSnap.id, userSnap.data() as UserDocData);
+        }
       }
-
-      return mapUserToCohortMember(userSnap.id, userSnap.data() as UserDocData);
+      const invitation = await getDoc(doc(db, "invitations", member.individualUserId));
+      const data = invitation.data();
+      if (!invitation.exists() || data?.tenantId !== cohort.tenantId || data?.status !== "pending") return null;
+      return { ...mapUserToCohortMember(invitation.id, data as UserDocData), isPending: true };
     })
   );
 
@@ -431,7 +413,7 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
 
   let resolvedProfessionalId: string | null = null;
   if (requestedProfessionalId) {
-    const professional = await getUserById(requestedProfessionalId);
+    const professional = await getUserById(requestedProfessionalId, args.tenantId);
     if (!professional) {
       throw new Error("Selected Professional could not be resolved.");
     }
@@ -474,111 +456,31 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
     ...pending.toCreateInvitations.map((entry) => entry.id),
   ]);
 
-  const invitationMemberIds = new Set<string>([
-    ...pending.existingInvitationIds,
-    ...pending.toCreateInvitations.map((entry) => entry.id),
-  ]);
-
   if (allMemberIds.length < MIN_COHORT_MEMBER_COUNT) {
     throw new Error(`A cohort must include at least ${MIN_COHORT_MEMBER_COUNT} Individuals.`);
   }
 
-  const status = computeStatus(allMemberIds.length, resolvedProfessionalId);
-
-  const cohortRef = args.cohortId ? doc(db, "cohorts", args.cohortId) : doc(collection(db, "cohorts"));
-
-  const batch = writeBatch(db);
-  let previousMemberIds: string[] = [];
-
-  if (args.cohortId) {
-    const existingCohortSnap = await getDoc(cohortRef);
-    if (!existingCohortSnap.exists()) {
-      throw new Error("Cohort not found.");
-    }
-
-    const existingCohort = mapCohort(
-      existingCohortSnap.id,
-      existingCohortSnap.data() as Record<string, unknown>
-    );
-
-    if (existingCohort.tenantId !== args.tenantId) {
-      throw new Error("Cohort does not belong to this tenant.");
-    }
-
-    if (args.creatorRole === "company" && existingCohort.companyId !== companyId) {
-      throw new Error("You do not have access to this cohort.");
-    }
-
-    if (args.creatorRole === "professional" && existingCohort.professionalId !== args.creatorUserId) {
-      throw new Error("You can update only cohorts associated with you.");
-    }
-
-    const existingMemberSnap = await getDocs(
-      query(collection(db, "cohortMembers"), where("cohortId", "==", args.cohortId))
-    );
-
-    previousMemberIds = existingMemberSnap.docs
-      .map((entry) => mapCohortMember(entry.id, entry.data() as Record<string, unknown>).individualUserId)
-      .filter(Boolean);
-
-    existingMemberSnap.docs.forEach((entry) => {
-      batch.delete(entry.ref);
-    });
-
-    batch.update(cohortRef, {
-      name: cohortName,
-      professionalId: resolvedProfessionalId,
-      status,
-      memberCount: allMemberIds.length,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    batch.set(cohortRef, {
-      tenantId: args.tenantId,
-      companyId,
-      name: cohortName,
-      professionalId: resolvedProfessionalId,
-      status,
-      memberCount: allMemberIds.length,
-      createdByUserId: args.creatorUserId,
-      createdByRole: args.creatorRole,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error("You must be signed in.");
+  const token = await currentUser.getIdToken();
+  const response = await fetch("/api/cohorts/save-scoped", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      tenantId: args.tenantId, cohortId: args.cohortId, name: cohortName,
+      professionalId: resolvedProfessionalId, memberIds: allMemberIds,
+      newInvitations: pending.toCreateInvitations.map((entry) => ({
+        id: entry.id, firstName: entry.payload.firstName, lastName: entry.payload.lastName,
+        email: entry.payload.email, phoneE164: entry.payload.phoneE164,
+      })),
+    }),
+  });
+  const result = await response.json() as { cohortId?: unknown; previousMemberIds?: unknown; error?: unknown };
+  if (!response.ok || typeof result.cohortId !== "string" || !Array.isArray(result.previousMemberIds)) {
+    throw new Error(typeof result.error === "string" ? result.error : "Could not save this cohort.");
   }
-
-  pending.toCreateInvitations.forEach((entry) => {
-    const invitationRef = doc(db, "invitations", entry.id);
-    batch.set(invitationRef, entry.payload);
-  });
-
-  allMemberIds.forEach((memberId) => {
-    const cohortMemberRef = doc(collection(db, "cohortMembers"));
-
-    // Denormalize companyId + professionalId so the firestore.rules delete
-    // arms (which check resource.data.companyId == auth.uid etc.) can
-    // authorize Company / Professional edits without reading the parent.
-    batch.set(cohortMemberRef, {
-      cohortId: cohortRef.id,
-      companyId,
-      professionalId: resolvedProfessionalId,
-      individualUserId: memberId,
-      addedByUserId: args.creatorUserId,
-      addedAt: serverTimestamp(),
-    });
-
-    if (resolvedProfessionalId) {
-      const targetCollection = invitationMemberIds.has(memberId) ? "invitations" : "users";
-      const memberRef = doc(db, targetCollection, memberId);
-      batch.set(memberRef, {
-        associatedProfessionalId: resolvedProfessionalId,
-        associatedCompanyId: companyId,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-    }
-  });
-
-  await batch.commit();
+  const cohortId = result.cohortId;
+  const previousMemberIds = result.previousMemberIds.filter((id): id is string => typeof id === "string");
 
   const previousSet = new Set(dedupeStrings(previousMemberIds));
   const currentSet = new Set(allMemberIds);
@@ -587,8 +489,10 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
 
   if (addedMemberIds.length > 0 || removedMemberIds.length > 0) {
     try {
-      const tenantUsers = await listUsersByTenant(args.tenantId);
-      const userById = new Map(tenantUsers.map((user) => [user.id, user]));
+      const recipientIds = dedupeStrings([resolvedProfessionalId ?? "", ...removedMemberIds])
+        .filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+      const recipients = await Promise.all(recipientIds.map((id) => getUserById(id, args.tenantId)));
+      const userById = new Map(recipients.filter((user) => user !== null).map((user) => [user.id, user]));
 
       await Promise.all([
         ...(addedMemberIds.length > 0 && resolvedProfessionalId
@@ -610,7 +514,7 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
                     cohortName,
                   },
                   metadata: {
-                    cohortId: cohortRef.id,
+                    cohortId,
                     professionalId: resolvedProfessionalId,
                     addedMemberCount: addedMemberIds.length,
                   },
@@ -635,7 +539,7 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
               cohortName,
             },
             metadata: {
-              cohortId: cohortRef.id,
+              cohortId,
               memberId,
             },
           });
@@ -646,7 +550,7 @@ export async function saveCohort(args: SaveCohortInput): Promise<CohortDetail> {
     }
   }
 
-  const detail = await getCohortDetail(cohortRef.id);
+  const detail = await getCohortDetail(cohortId);
   if (!detail) {
     throw new Error("Cohort saved but could not be loaded.");
   }
@@ -682,14 +586,15 @@ export async function getCohortAssignmentPayload(args: {
     throw new Error("Only active cohorts can be assigned activities.");
   }
 
-  if (detail.members.length < MIN_COHORT_MEMBER_COUNT) {
+  const claimedMembers = detail.members.filter((member) => !member.isPending);
+  if (claimedMembers.length < MIN_COHORT_MEMBER_COUNT) {
     throw new Error(`A cohort must include at least ${MIN_COHORT_MEMBER_COUNT} Individuals.`);
   }
 
   return {
     cohortId: detail.id,
     cohortName: detail.name,
-    members: detail.members.map((member) => ({
+    members: claimedMembers.map((member) => ({
       id: member.id,
       userId: member.userId,
       firstName: member.firstName,

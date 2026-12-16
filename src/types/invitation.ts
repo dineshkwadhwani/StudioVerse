@@ -3,6 +3,8 @@ import type { ProfileUserType } from "./profile";
 
 export type InvitationStatus = "pending" | "claimed";
 
+export type InvitationDeliveryStatus = "sent" | "blocked" | "failed" | "not_sent" | "unknown";
+
 export type InvitationUserType = ProfileUserType;
 
 export type InvitationCreatorRole = "superadmin" | "company" | "professional";

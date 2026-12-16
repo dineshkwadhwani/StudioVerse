@@ -7,7 +7,10 @@ import {
   validateAssessmentBusinessRules,
   type AssessmentWriteInput,
 } from "./assessmentSchemas";
-import { businessValidationError, promotionChanges, writeAuditLog, zodValidationError } from "./shared";
+import {
+  assertContentOwner, assertNewContentPlacement, businessValidationError, nextContentVersion, preserveContentPlacement,
+  writeAuditLog, zodValidationError,
+} from "./shared";
 
 function assertSuperadmin(caller: FnCaller): void {
   if (!caller.profile) {
@@ -70,27 +73,26 @@ function buildQuestion(
 export const createAssessment: FnHandler = async (data, caller) => {
   assertSuperadmin(caller);
   const input = parseAssessment(data);
+  assertNewContentPlacement(caller, input);
 
   const businessIssues = validateAssessmentBusinessRules(input);
+  if (input.generatedQuestions.length === 0) businessIssues.push("At least one question is required.");
   if (businessIssues.length > 0) throw businessValidationError("Assessment", businessIssues);
 
   const ref = doc({}, "assessments", input.id || undefined);
-  if ((await adminDb.getDoc(ref)).exists()) {
-    throw new FnError("already-exists", "Assessment already exists.");
-  }
-
-  const batch = adminDb.writeBatch({});
-  batch.set(ref, {
-    ...toFirestoreAssessmentData(input),
-    createdBy: caller.uid,
-    updatedBy: caller.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  await adminDb.runTransaction({}, async (tx) => {
+    if ((await tx.get(ref)).exists()) throw new FnError("already-exists", "Assessment already exists.");
+    tx.set(ref, {
+      ...toFirestoreAssessmentData(input),
+      createdBy: caller.uid,
+      updatedBy: caller.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    input.generatedQuestions.forEach((question, idx) => {
+      tx.set(doc(collection({}, "assessmentQuestions")), buildQuestion(input, ref.id, question, idx + 1));
+    });
   });
-  input.generatedQuestions.forEach((question, idx) => {
-    batch.set(doc(collection({}, "assessmentQuestions")), buildQuestion(input, ref.id, question, idx + 1));
-  });
-  await batch.commit();
 
   await writeAuditLog({
     actorId: caller.uid,
@@ -124,43 +126,34 @@ export const updateAssessment: FnHandler = async (data, caller) => {
   if (businessIssues.length > 0) throw businessValidationError("Assessment", businessIssues);
 
   const ref = doc({}, "assessments", input.id);
-  const existingSnap = await adminDb.getDoc(ref);
-  if (!existingSnap.exists()) {
-    throw new FnError("not-found", "Assessment not found.");
-  }
-
-  const existing = existingSnap.data() ?? {};
-  assertImmutableFields(existing, input);
-
-  const batch = adminDb.writeBatch({});
-  batch.set(
-    ref,
-    { ...toFirestoreAssessmentData(input), updatedBy: caller.uid, updatedAt: serverTimestamp() },
-    { merge: true },
-  );
-  input.generatedQuestions.forEach((question, idx) => {
-    batch.set(
-      doc(collection({}, "assessmentQuestions")),
-      buildQuestion(input, input.id as string, question, input.existingQuestionCount + idx + 1),
-    );
+  await adminDb.runTransaction({}, async (tx) => {
+    const existingSnap = await tx.get(ref);
+    if (!existingSnap.exists()) throw new FnError("not-found", "Assessment not found.");
+    const existing = existingSnap.data() ?? {};
+    assertContentOwner(caller, existing, input.tenantId);
+    assertImmutableFields(existing, input);
+    const payload = preserveContentPlacement(caller, existing, input, toFirestoreAssessmentData(input));
+    const effective = { ...input, status: payload.status ?? existing.status, publicationState: payload.publicationState ?? existing.publicationState } as AssessmentWriteInput;
+    const effectiveIssues = validateAssessmentBusinessRules(effective);
+    if (effectiveIssues.length > 0) throw businessValidationError("Assessment", effectiveIssues);
+    tx.set(ref, { ...payload, updatedBy: caller.uid, updatedAt: nextContentVersion(existing.updatedAt) }, { merge: true });
+    input.generatedQuestions.forEach((question, idx) => {
+      tx.set(
+        doc(collection({}, "assessmentQuestions")),
+        buildQuestion(input, input.id as string, question, input.existingQuestionCount + idx + 1),
+      );
+    });
   });
-  await batch.commit();
 
   await writeAuditLog({
     actorId: caller.uid,
-    actionType: input.status === "published" ? "assessment.updated_or_published" : "assessment.updated",
+    actionType: "assessment.updated",
     targetCollection: "assessments",
     targetId: input.id,
     tenantId: input.tenantId,
     metadata: {
-      promoted: input.promoted,
-      promotionPackageId: input.promotionPackageId,
-      promotionStatus: input.promotionStatus,
       visibility: input.visibility,
-      publicationState: input.publicationState,
-      status: input.status,
       appendedQuestionCount: input.generatedQuestions.length,
-      ...promotionChanges(existing, input, false),
     },
   });
 

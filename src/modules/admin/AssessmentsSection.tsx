@@ -89,7 +89,7 @@ type TenantOption = {
 
 type AssessmentsSectionProps = {
   tenants?: TenantOption[];
-  isSuperAdmin?: boolean;
+  isSuperAdmin: boolean;
   searchQuery?: string;
 };
 
@@ -630,36 +630,41 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
       return;
     }
 
-    if (formValues.promoted && formValues.promotionPackageId.trim()) {
-      const role = typeof window !== "undefined" ? sessionStorage.getItem("cs_role") : null;
-      const requiresCreditCheck = role === "company" || role === "professional";
-      if (requiresCreditCheck) {
-        const uid = auth.currentUser?.uid;
-        if (!uid) {
-          setError("Unable to verify wallet. Please sign in again.");
-          return;
-        }
-
-        const wallet = await getWalletByUserAndTenant({ userId: uid, tenantId: formValues.tenantId });
-        const availableCoins = wallet?.availableCoins ?? 0;
-        const selectedPackage = promotionPackages.find((pkg) => pkg.id === formValues.promotionPackageId);
-        if (!selectedPackage) {
-          setError("Selected promotion package is unavailable.");
-          return;
-        }
-
-        if (availableCoins < selectedPackage.costCredits) {
-          setError(`Not enough credits. Required: ${selectedPackage.costCredits}, Available: ${availableCoins}.`);
-          return;
-        }
-      }
-    }
-
     setSaving(true);
     setError("");
     setMessage("");
 
     try {
+      if (!isSuperAdmin && formValues.promoted && formValues.promotionPackageId.trim()) {
+        const role = typeof window !== "undefined" ? sessionStorage.getItem("cs_role") : null;
+        if (role === "company" || role === "professional") {
+          const uid = auth.currentUser?.uid;
+          if (!uid) {
+            setError("Unable to verify wallet. Please sign in again.");
+            return;
+          }
+
+          let wallet: Awaited<ReturnType<typeof getWalletByUserAndTenant>>;
+          try {
+            wallet = await getWalletByUserAndTenant({ userId: uid, tenantId: formValues.tenantId });
+          } catch {
+            setError("Unable to verify wallet. Please try again.");
+            return;
+          }
+          const availableCoins = wallet?.availableCoins ?? 0;
+          const selectedPackage = promotionPackages.find((pkg) => pkg.id === formValues.promotionPackageId);
+          if (!selectedPackage) {
+            setError("Selected promotion package is unavailable.");
+            return;
+          }
+
+          if (availableCoins < selectedPackage.costCredits) {
+            setError(`Not enough credits. Required: ${selectedPackage.costCredits}, Available: ${availableCoins}.`);
+            return;
+          }
+        }
+      }
+
       const isExisting = Boolean(formValues.id);
       const assessmentId = formValues.id ?? buildAssessmentId(formValues.tenantId, formValues.name);
       const requestedStatus = normalizeAssessmentStatus(formValues.status);

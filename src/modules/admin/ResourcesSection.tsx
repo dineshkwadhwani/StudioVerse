@@ -15,7 +15,7 @@ type TenantOption = {
 
 type ResourcesSectionProps = {
   tenants?: TenantOption[];
-  isSuperAdmin?: boolean;
+  isSuperAdmin: boolean;
 };
 
 type ResourceTab = "programs" | "events" | "assessments";

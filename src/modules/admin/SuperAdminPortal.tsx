@@ -2572,7 +2572,7 @@ export default function SuperAdminPortal() {
             </article>
           ) : null}
 
-          {activeMenu === "tools" ? <AssessmentsSection tenants={tenants} /> : null}
+          {activeMenu === "tools" ? <AssessmentsSection tenants={tenants} isSuperAdmin={profile.userType === "superadmin"} /> : null}
 
           {activeMenu === "coins" ? (
             <ManageCoinsSection

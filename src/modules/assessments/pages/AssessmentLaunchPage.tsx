@@ -187,7 +187,7 @@ export default function AssessmentLaunchPage() {
   const [startedAtMs, setStartedAtMs] = useState<number>(0);
 
   useEffect(() => {
-    const assignmentId = params?.assignmentId;
+    const assignmentId = params?.assignmentId ? decodeURIComponent(params.assignmentId) : "";
     if (!assignmentId) {
       setError("Invalid assessment assignment.");
       setLoading(false);

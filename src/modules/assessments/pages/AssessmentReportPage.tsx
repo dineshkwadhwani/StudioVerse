@@ -273,7 +273,7 @@ const SECTION_STYLES = {
 export default function AssessmentReportPage() {
   const params = useParams<{ assignmentId: string }>();
   const routeTenantId = useTenant().id;
-  const assignmentId = params?.assignmentId ?? "";
+  const assignmentId = params?.assignmentId ? decodeURIComponent(params.assignmentId) : "";
   const [report, setReport] = useState<AssessmentReportRecord | null>(null);
   const [recommendations, setRecommendations] = useState<AssessmentReportRecommendation[]>([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);

@@ -6,6 +6,14 @@ Snapshot for a new engineer or agent. Code is truth; see [CODEBASE_CONTEXT.md](C
 
 **Snapshot: 17 December 2026.** The user wants to move on to other work quickly and revisit legacy-record reconciliation and real cashout payouts later. Both are recorded as P0 items 11–12 in [TODO.md](../04-technical-stories/markdown/TODO.md).
 
+### Latest: registration and verification email
+
+- Restored a visible **New here? Register** entry in the studio sign-in modal. New users verify their email and set a password before choosing a studio-specific role; an authenticated user without membership also reaches role selection. Existing invitation and membership resolution remains in place.
+- The new [registration browser tests](../../e2e/registration.spec.ts) passed both mocked scenarios; the auth membership and tenant-session unit tests passed (29 tests), as did TypeScript and targeted ESLint. No real registration or email delivery was tested in that run.
+- Supabase Auth sends verification emails independently of tenant mail settings. The user set the shared SMTP sender name to **StudioVerse**; this was verified in the dashboard for the project configured locally. Application notifications instead use the tenant's configured sender.
+- The user requested studio-specific verification email subjects but deferred the work until after a demo. It is recorded as **G-36** in [TODO.md](../04-technical-stories/markdown/TODO.md). Native template/redirect mapping versus a custom email hook remains undecided. No subject templates or auth hooks were changed.
+- The earlier duplicate local Resend key entry was commented out; do not assume the local environment value matches Supabase SMTP or deployment configuration. Never disclose or commit credentials.
+
 ### Studio identity and isolation
 
 - One email has one Supabase Auth identity and one shared `users` profile. Each studio has its own `tenant_memberships` row for role, status and associations; wallets, transactions, assessment attempts and reports are studio-scoped. The original `users.tenant_id` and role are legacy fields, not the membership authority.
@@ -22,7 +30,7 @@ Snapshot for a new engineer or agent. Code is truth; see [CODEBASE_CONTEXT.md](C
 - Full `npm test` did not pass: seven legacy Firestore rules suites require an unavailable emulator. These are legacy tests, not the Supabase RLS checks above.
 - Before production, reconcile legacy pending cohort-invitation links and historical treasury utilization; cashout approval currently queues a placeholder, not a real payout. Existing legacy role/status consumers, remaining access paths and real email/payment workflows still need verification. See the [backlog](../04-technical-stories/markdown/TODO.md) and [security audit](../06-quality-testing/markdown/RULES_AUDIT_2026-12.md); older audit findings may now be partially addressed in test and must be checked against current code and deployed configuration.
 - Tenant creation's competency-framework dropdown and save flow were changed earlier but the final behavior has not been confirmed by the user; see G-24. The original executive document was not successfully snapshotted during the documentation refresh and may need recovery from Git history.
-- Before this handoff edit, `main` was clean and aligned with `origin/main` at `241eafc` (`added single email multi tenant inplementation`). Check Git status, deployment state and the local server again in a new thread; do not assume this snapshot remains current.
+- Before this handoff edit, the latest local commit was `0b4f991` (`updated config`), with uncommitted registration UI, epic, browser-test and TODO changes. Check Git status, deployment state and the local server again in a new thread; do not assume this snapshot remains current.
 
 ## 1. Product
 

@@ -110,6 +110,13 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done. Audit IDs refer to `RULES
 - [ ] **G-34** Review the architecture docs' unverified items: per-tenant Razorpay env-var prefix; auth modal flow details; `DATABASE_SPECIFICATION.md` note on tables without a `data` column.
 - [ ] **G-35** Product gaps noted in epics: no native (Capacitor) wrapper (E1); no separate epics for messaging/leads, cohorts, bot, public profile, cron, Razorpay orders (covered inside E16/E9/E12/E6/E15/E13).
 
+### Authentication email branding
+
+- [ ] **G-36** Use studio-specific subjects for registration, sign-in and password-reset verification codes, such as "Your Training Studio verification code" and "Your Coaching Studio verification code". Keep the shared StudioVerse sender; Supabase Auth sends these emails independently of tenant mail configuration.
+  - Evaluate native Supabase subject templates using an allowlisted per-request redirect URL versus a custom Send Email hook. The approach is not yet chosen; a hook replaces Supabase's built-in email sending for all auth email types.
+  - Identify the requested studio reliably for new users and existing users with multiple studio memberships; provide a StudioVerse fallback for `/admin` and unknown contexts.
+  - Verify both signup and sign-in templates, password reset and multi-studio flows without disrupting OTP delivery or changing existing redirect security.
+
 ---
 
 ## Journey testing — critical path (run first)

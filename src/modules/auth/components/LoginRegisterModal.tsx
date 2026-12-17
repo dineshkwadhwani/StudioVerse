@@ -47,6 +47,7 @@ export default function LoginRegisterModal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetMode, setResetMode] = useState(false);
+  const [registrationMode, setRegistrationMode] = useState(false);
   const [role, setRole] = useState<UserRole | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -56,7 +57,6 @@ export default function LoginRegisterModal({
   const [error, setError] = useState('');
   const [adminPortalUrl, setAdminPortalUrl] = useState('');
   const [info, setInfo] = useState('');
-  const [userNotFound, setUserNotFound] = useState(false);
 
   function finishLogin(profile: SessionProfile) {
     storeSessionProfile(profile);
@@ -70,7 +70,6 @@ export default function LoginRegisterModal({
     setError('');
     setAdminPortalUrl('');
     setInfo('');
-    setUserNotFound(false);
 
     if (!isValidEmail(email)) {
       setError('Please enter a valid email address.');
@@ -94,7 +93,6 @@ export default function LoginRegisterModal({
     setError('');
     setAdminPortalUrl('');
     setInfo('');
-    setUserNotFound(false);
   }
 
   // Runs once a session exists: resolves the profile and routes to the dashboard, registration, or the admin hint.
@@ -102,8 +100,8 @@ export default function LoginRegisterModal({
     const result = await bootstrapSession(tenantId);
 
     if (result.status === 'no-profile') {
-      setUserNotFound(true);
-      setInfo('You are not registered in this studio. Register now to continue.');
+      setInfo('');
+      setPhase('register-role');
       return;
     }
 
@@ -111,6 +109,7 @@ export default function LoginRegisterModal({
 
     if (profile.role === 'superadmin') {
       await signOut();
+      setPhase('login-password');
       setAdminPortalUrl(`${window.location.origin}/admin`);
       return;
     }
@@ -201,9 +200,10 @@ export default function LoginRegisterModal({
     }
   }
 
-  function startCodeFlow(reset: boolean) {
+  function startCodeFlow(reset: boolean, register = false) {
     resetMessages();
     setResetMode(reset);
+    setRegistrationMode(register);
     setPassword('');
     setPhase('login-email');
   }
@@ -266,6 +266,7 @@ export default function LoginRegisterModal({
   function goBackToLogin() {
     setPhase('login-password');
     setResetMode(false);
+    setRegistrationMode(false);
     setPassword('');
     setOtp('');
     setRole(null);
@@ -275,11 +276,6 @@ export default function LoginRegisterModal({
     setPosition('');
     setError('');
     setInfo('');
-    setUserNotFound(false);
-  }
-
-  function handleOfferRegister() {
-    setPhase('register-role');
   }
 
   if (!isOpen) return null;
@@ -329,14 +325,6 @@ export default function LoginRegisterModal({
               </div>
             )}
             {info && <div className={styles.info}>{info}</div>}
-            {userNotFound && (
-              <div className={styles.warning}>
-                User does not exist.{' '}
-                <button className={styles.linkBtn} onClick={handleOfferRegister}>
-                  Register now
-                </button>
-              </div>
-            )}
 
             <button
               className={styles.primaryBtn}
@@ -350,7 +338,10 @@ export default function LoginRegisterModal({
               Forgot password?
             </button>
             <button className={styles.linkBtn} onClick={() => startCodeFlow(false)}>
-              First time here, or no password yet? Use an email code
+              Sign in with an email code
+            </button>
+            <button className={styles.secondaryBtn} onClick={() => startCodeFlow(false, true)}>
+              New here? Register
             </button>
           </div>
         )}
@@ -399,10 +390,12 @@ export default function LoginRegisterModal({
         {/* === LOGIN EMAIL PHASE === */}
         {phase === 'login-email' && (
           <div className={styles.content}>
-            <h2 className={styles.title}>{resetMode ? 'Forgot Password' : 'Sign In With a Code'}</h2>
+            <h2 className={styles.title}>{resetMode ? 'Forgot Password' : registrationMode ? 'Register' : 'Sign In With a Code'}</h2>
             <p className={styles.subtitle}>
               {resetMode
                 ? 'Enter your email and we will send you a code to reset your password.'
+                : registrationMode
+                ? 'Enter your email to get a verification code. You can choose your role after verifying.'
                 : 'Enter your email and we will send you a one-time code.'}
             </p>
 
@@ -462,15 +455,6 @@ export default function LoginRegisterModal({
               </div>
             )}
             {info && <div className={styles.info}>{info}</div>}
-            {userNotFound && (
-              <div className={styles.warning}>
-                User does not exist.{' '}
-                <button className={styles.linkBtn} onClick={handleOfferRegister}>
-                  Register now
-                </button>
-              </div>
-            )}
-
             <button
               className={styles.primaryBtn}
               onClick={handleVerifyOtp}
@@ -500,7 +484,7 @@ export default function LoginRegisterModal({
                   checked={role === 'company'}
                   onChange={(e) => setRole(e.target.value as 'company')}
                 />
-                <span>Company</span>
+                <span>{tenantConfig.roles.company}</span>
               </label>
               <label className={styles.roleOption}>
                 <input

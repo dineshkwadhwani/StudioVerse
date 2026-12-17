@@ -14,7 +14,7 @@ import {
   listManagedUsersForCompany,
   listManagedUsersForProfessional,
   listProfessionalsForCoachDropdown,
-  lookupScopedIndividualByPhone,
+  lookupScopedUserByEmail,
   type ManagedUserRecord,
 } from "@/services/manage-users.service";
 import UsersBulkCreateDialog from "@/modules/users/components/UsersBulkCreateDialog";
@@ -83,9 +83,9 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
   const [email, setEmail] = useState("");
   const [phoneE164, setPhoneE164] = useState("");
   const [coachProfessionalId, setCoachProfessionalId] = useState("");
-  const [searchingPhone, setSearchingPhone] = useState(false);
-  const [phoneLookupState, setPhoneLookupState] = useState<"idle" | "found" | "not-found">("idle");
-  const [phoneLookupMessage, setPhoneLookupMessage] = useState("");
+  const [searchingEmail, setSearchingEmail] = useState(false);
+  const [emailLookupState, setEmailLookupState] = useState<"idle" | "found" | "not-found">("idle");
+  const [emailLookupMessage, setEmailLookupMessage] = useState("");
   const [engagementIndices, setEngagementIndices] = useState<Record<string, EngagementIndexResult>>({});
   const [bulkCreateOpen, setBulkCreateOpen] = useState(false);
 
@@ -206,22 +206,16 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
 
   const canCreateProfessional = creator?.role === "company";
   const showCoachDropdown = creator?.role === "company" && targetUserType === "individual";
-  const detailsEnabled = phoneLookupState === "not-found";
-  const isAssociationMode = phoneLookupState === "found";
+  const detailsEnabled = emailLookupState === "not-found";
+  const isAssociationMode = emailLookupState === "found";
 
-  useEffect(() => {
-    setPhoneLookupState("idle");
-    setPhoneLookupMessage("");
-  }, [phoneE164, targetUserType]);
-
-  useEffect(() => {
-    setPhoneLookupState("idle");
-    setPhoneLookupMessage("");
+  function resetEmailLookup() {
+    setEmailLookupState("idle");
+    setEmailLookupMessage("");
     setFirstName("");
     setLastName("");
-    setEmail("");
     setPhoneE164("");
-  }, [targetUserType]);
+  }
 
   // Load engagement indices for superadmin users
   useEffect(() => {
@@ -251,23 +245,23 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     loadEngagementIndices();
   }, [role, users]);
 
-  async function handleSearchByPhone() {
+  async function handleSearchByEmail() {
     setError("");
     setSuccess("");
     setWarning("");
 
-    const normalizedPhone = normalizePhoneE164(phoneE164);
-    if (!normalizedPhone) {
-      setError("Phone number is required.");
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError("Please enter a valid email address.");
       return;
     }
 
-    setSearchingPhone(true);
+    setSearchingEmail(true);
     try {
-      const result = await lookupScopedIndividualByPhone({
+      const result = await lookupScopedUserByEmail({
         tenantId,
         targetUserType,
-        phoneE164: normalizedPhone,
+        email: normalizedEmail,
         coachProfessionalId: showCoachDropdown ? coachProfessionalId || undefined : undefined,
       });
 
@@ -282,24 +276,24 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
 
         setFirstName(nextFirst);
         setLastName(nextLast);
-        setEmail(result.user?.email || "");
-        setPhoneLookupState("found");
-        setPhoneLookupMessage(`Found existing ${selectedLabel}, association will be created.`);
+        setPhoneE164(result.user?.phoneE164 || "");
+        setEmailLookupState("found");
+        setEmailLookupMessage(`Found existing ${selectedLabel}, association will be created.`);
       } else {
         setFirstName("");
         setLastName("");
-        setEmail("");
-        setPhoneLookupState("not-found");
+        setPhoneE164("");
+        setEmailLookupState("not-found");
         const selectedLabel = targetUserType === "professional" ? professionalLabel : individualLabel;
-        setPhoneLookupMessage(`${selectedLabel} not found, please enter the details.`);
+        setEmailLookupMessage(`${selectedLabel} not found, please enter the details.`);
       }
     } catch (lookupError) {
-      const message = lookupError instanceof Error ? lookupError.message : "Phone lookup failed.";
+      const message = lookupError instanceof Error ? lookupError.message : "Email lookup failed.";
       setError(message);
-      setPhoneLookupState("idle");
-      setPhoneLookupMessage("");
+      setEmailLookupState("idle");
+      setEmailLookupMessage("");
     } finally {
-      setSearchingPhone(false);
+      setSearchingEmail(false);
     }
   }
 
@@ -315,17 +309,17 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     const normalizedEmail = email.trim().toLowerCase();
     const normalizedPhone = normalizePhoneE164(phoneE164);
 
-    if (!normalizedPhone) {
+    if (emailLookupState === "not-found" && !normalizedPhone) {
       setError("Phone number is required.");
       return;
     }
 
-    if (phoneLookupState === "idle") {
-      setError("Please click Search by Phone before creating this user.");
+    if (emailLookupState === "idle") {
+      setError("Please click Search by Email before creating this user.");
       return;
     }
 
-    if (phoneLookupState === "not-found") {
+    if (emailLookupState === "not-found") {
       if (!normalizedFirstName || !normalizedLastName || !normalizedEmail) {
         setError("First name, last name, and email are required when no existing user is found.");
         return;
@@ -359,8 +353,8 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
       setEmail("");
       setPhoneE164("");
       setCoachProfessionalId("");
-      setPhoneLookupState("idle");
-      setPhoneLookupMessage("");
+      setEmailLookupState("idle");
+      setEmailLookupMessage("");
       const roleLabel = getRoleDisplayLabel(targetUserType, tenantConfig);
       const feedback = managedUserFeedback(result, roleLabel);
       setSuccess(feedback.success);
@@ -436,7 +430,12 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
               <select
                 className={styles.select}
                 value={targetUserType}
-                onChange={(event) => setTargetUserType(event.target.value as "professional" | "individual")}
+                disabled={searchingEmail || saving}
+                onChange={(event) => {
+                  setTargetUserType(event.target.value as "professional" | "individual");
+                  resetEmailLookup();
+                  setEmail("");
+                }}
               >
                 {canCreateProfessional ? <option value="professional">{professionalLabel}</option> : null}
                 <option value="individual">{individualLabel}</option>
@@ -444,18 +443,29 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Phone Number</label>
-              <input className={styles.input} value={phoneE164} onChange={(event) => setPhoneE164(event.target.value)} placeholder="+91..." />
+              <label className={styles.label} htmlFor="managed-user-email">Email Address</label>
+              <input
+                id="managed-user-email"
+                className={styles.input}
+                value={email}
+                type="email"
+                placeholder="name@example.com"
+                disabled={searchingEmail || saving}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  resetEmailLookup();
+                }}
+              />
             </div>
 
             <div className={styles.actions}>
-              <button type="button" className={styles.searchButton} onClick={handleSearchByPhone} disabled={searchingPhone || !phoneE164.trim()}>
-                {searchingPhone ? "Searching..." : "Search by Phone"}
+              <button type="button" className={styles.searchButton} onClick={handleSearchByEmail} disabled={searchingEmail || saving || !email.trim()}>
+                {searchingEmail ? "Searching..." : "Search by Email"}
               </button>
             </div>
 
-            {phoneLookupState !== "idle" && phoneLookupMessage ? (
-              <p className={phoneLookupState === "found" ? styles.lookupFound : styles.lookupInfo}>{phoneLookupMessage}</p>
+            {emailLookupState !== "idle" && emailLookupMessage ? (
+              <p className={emailLookupState === "found" ? styles.lookupFound : styles.lookupInfo}>{emailLookupMessage}</p>
             ) : null}
 
             <div className={styles.field}>
@@ -485,8 +495,8 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
             ) : null}
 
             <div className={styles.field}>
-              <label className={styles.label}>Email Address</label>
-              <input className={styles.input} value={email} onChange={(event) => setEmail(event.target.value)} type="email" disabled={!detailsEnabled} />
+              <label className={styles.label} htmlFor="managed-user-phone">Phone Number</label>
+              <input id="managed-user-phone" className={styles.input} value={phoneE164} onChange={(event) => setPhoneE164(event.target.value)} placeholder="+91..." disabled={!detailsEnabled} />
             </div>
 
             <div className={styles.actions}>

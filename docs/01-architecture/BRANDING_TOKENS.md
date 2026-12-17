@@ -27,6 +27,7 @@ These are shared across studios and are not yet per-tenant.
 
 ## 4. Assets and SEO
 
+- Platform favicon: `src/app/favicon.ico`, generated from `public/sv_logo.png` at 16, 32, 48 and 256 pixels. Studio routes retain their own `icon.png` assets.
 - Assets: `public/tenants/{id}/` — `logo.png`, `hero1-3.png`, `bot.png`, `coin.png`, plus `programs/`, `events/`, `tools/` image folders. Helper `tenantAssetPath(tenantId, file)` → `/tenants/{id}/{file}` (default `coaching-studio`).
 - SEO: `buildTenantMetadata` in `seo.ts` produces title, description, Open Graph and Twitter metadata using `https://{domain}`; called from each tenant `layout.tsx`.
 

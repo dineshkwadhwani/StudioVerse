@@ -198,8 +198,9 @@ export async function POST(request: NextRequest) {
     }
     const normalizedPhone = normalizePhoneE164(body.phoneE164);
     if (action === "lookup") {
-      if (!normalizedPhone) return fail("Phone number is required.", 400);
-      const result = await admin.from("users").select(fields).eq("phone_e164", normalizedPhone).limit(2);
+      const lookupEmail = text(body.email).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lookupEmail)) return fail("A valid email is required.", 400);
+      const result = await admin.from("users").select(fields).eq("email", lookupEmail).limit(2);
       if (result.error) throw result.error;
       if (result.data?.length !== 1) return NextResponse.json({ found: false });
       const profile = result.data[0] as Profile;

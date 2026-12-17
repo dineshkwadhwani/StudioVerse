@@ -29,6 +29,7 @@ import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
 import dashboardStyles from "@/modules/dashboard/pages/DashboardPage.module.css";
 import styles from "./ManageCohortsPage.module.css";
 import { auth, onAuthStateChanged } from "@/lib/auth/client";
+import CohortBulkCreateDialog from "@/modules/cohorts/components/CohortBulkCreateDialog";
 
 type UserRole = StudioUserRole;
 
@@ -90,6 +91,7 @@ export default function ManageCohortsPage({ tenantConfig }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [bulkCreateOpen, setBulkCreateOpen] = useState(false);
 
   const [creator, setCreator] = useState<CreatorProfile | null>(null);
   const [cohorts, setCohorts] = useState<CohortListItem[]>([]);
@@ -571,6 +573,10 @@ export default function ManageCohortsPage({ tenantConfig }: Props) {
               <button type="button" className={styles.button} onClick={handleSaveCohort} disabled={saving}>
                 {saving ? "Saving..." : editingCohortId ? "Update Cohort" : "Create Cohort"}
               </button>
+              {!editingCohortId ? (
+                <button type="button" className={styles.secondaryButton}
+                  onClick={() => setBulkCreateOpen(true)} disabled={saving}>Bulk Create Cohort</button>
+              ) : null}
               <button type="button" className={styles.secondaryButton} onClick={resetForm}>
                 Clear
               </button>
@@ -612,6 +618,19 @@ export default function ManageCohortsPage({ tenantConfig }: Props) {
           </section>
         </div>
       </div>
+      {bulkCreateOpen && creator ? (
+        <CohortBulkCreateDialog
+          input={{
+            tenantId, creatorUserId: creator.id, creatorRole: creator.role,
+            creatorCompanyId: creator.associatedCompanyId, name: cohortName,
+            professionalId: creator.role === "company" ? professionalId || null : undefined,
+          }}
+          professionalName={creator.role === "professional" ? creator.fullName
+            : professionals.find((entry) => entry.id === professionalId)?.fullName ?? ""}
+          onClose={() => setBulkCreateOpen(false)}
+          onCreated={() => loadScreenData(creator)}
+        />
+      ) : null}
     </main>
   );
 }

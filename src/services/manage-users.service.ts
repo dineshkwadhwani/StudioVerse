@@ -59,7 +59,7 @@ export type CreateScopedManagedUserResult = {
   user: ManagedUserRecord;
 };
 
-export type ScopedPhoneLookupResult = {
+export type ScopedEmailLookupResult = {
   found: boolean;
   user?: ManagedUserRecord;
 };
@@ -257,12 +257,12 @@ export async function createScopedManagedUserForBulk(
   throw new Error("The bulk user request returned an unexpected result.");
 }
 
-export async function lookupScopedIndividualByPhone(input: {
+export async function lookupScopedUserByEmail(input: {
   tenantId: string;
   targetUserType: "professional" | "individual";
-  phoneE164: string;
+  email: string;
   coachProfessionalId?: string;
-}): Promise<ScopedPhoneLookupResult> {
+}): Promise<ScopedEmailLookupResult> {
   const response = await callScopedManagedUserApi<{
     found: boolean;
     user?: Record<string, unknown>;
@@ -272,8 +272,7 @@ export async function lookupScopedIndividualByPhone(input: {
     targetUserType: input.targetUserType,
     firstName: "",
     lastName: "",
-    email: "",
-    phoneE164: normalizePhoneE164(input.phoneE164),
+    email: normalizeEmail(input.email),
     coachProfessionalId: input.coachProfessionalId?.trim() || undefined,
   });
 

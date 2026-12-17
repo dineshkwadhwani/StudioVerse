@@ -8,7 +8,7 @@ vi.mock("@/services/firebase", () => ({ db: {} }));
 import {
   createScopedManagedUser,
   createScopedManagedUserForBulk,
-  lookupScopedIndividualByPhone,
+  lookupScopedUserByEmail,
 } from "@/services/manage-users.service";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -45,17 +45,20 @@ describe("managed-user client requests", () => {
     expect(result.deliveryStatus).toBe("unknown");
   });
 
-  it("sends the explicitly selected tenant for phone lookup", async () => {
+  it("sends the selected tenant and normalized email for lookup", async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: true, json: async () => ({ found: false }) }));
     vi.stubGlobal("fetch", fetchMock);
-    await lookupScopedIndividualByPhone({ tenantId: "coaching-studio", targetUserType: "individual", phoneE164: "9876543210" });
+    await lookupScopedUserByEmail({ tenantId: "coaching-studio", targetUserType: "individual", email: " Jane@Example.com " });
     expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({
-      action: "lookup", tenantId: "coaching-studio", phoneE164: "+919876543210",
+      action: "lookup", tenantId: "coaching-studio", email: "jane@example.com",
     });
   });
 
   it("requests duplicate-safe creation for bulk-imported users", async () => {
-    const fetchMock = vi.fn(async () => ({
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<{
+      ok: boolean;
+      json: () => Promise<{ operation: string }>;
+    }>>(async () => ({
       ok: true,
       json: async () => ({ operation: "skipped" }),
     }));

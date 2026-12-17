@@ -402,6 +402,7 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
     try {
       // Determine mode based on the published checkbox
       const mode: ProgramSaveMode = formValues.published ? "publish" : "draft";
+      const isExisting = Boolean(formValues.id);
 
       const preliminaryErrors = validateProgramForm(formValues, mode, {
         hasSelectedThumbnail: Boolean(selectedThumbnail),
@@ -412,7 +413,7 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
         return;
       }
 
-      const creditValidationError = await validatePromotionCreditsForRequester(formValues);
+      const creditValidationError = isExisting ? null : await validatePromotionCreditsForRequester(formValues);
       if (creditValidationError) {
         setFormErrors((previous) => ({ ...previous, promotionPackageId: creditValidationError }));
         setFormValues((previous) => ({
@@ -425,7 +426,6 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
 
       // isExisting must be captured BEFORE we generate a new id,
       // because formValues.id is only set when the form was opened via Edit.
-      const isExisting = Boolean(formValues.id);
       const nextId = formValues.id ?? buildProgramId();
       const existingProgram = isExisting
         ? programs.find((program) => program.id === nextId)
@@ -479,6 +479,10 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
         categoryName,
         subCategoryName,
         topicIds: formValues.topicIds ?? [],
+        ...(isExisting ? {
+          listingStatus: formValues.listingStatus,
+          listingPackageId: formValues.listingPackageId || null,
+        } : {}),
         ...(approveListing ? { listingStatus: "requested" as const, status: "draft" as const, publicationState: "pending_publication_review" as const } : {}),
         ...(approvePromotion ? { promoted: false, promotionStatus: "requested" as const } : {}),
       };
@@ -501,7 +505,7 @@ export default function ProgramsSection({ tenants: propTenants, isSuperAdmin, se
         }
       }
 
-      if (payload.promotionStatus === "requested" && nextId) {
+      if (!isExisting && payload.promotionStatus === "requested" && nextId) {
         const operatorId = auth.currentUser?.uid ?? "system";
         try {
           await chargePromotionRequestOnSubmission({

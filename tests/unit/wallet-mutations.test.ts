@@ -153,6 +153,18 @@ describe("trusted wallet mutations", () => {
 });
 
 describe("trusted assignment charging", () => {
+  it("uses the current program price for new assignments without changing existing charges", async () => {
+    const args = activityFixture(7);
+    const first = await createMemberAssignment(args, caller()) as { assignmentId: string };
+    mocks.rows.set("programs/program", { ...mocks.rows.get("programs/program"), creditsRequired: 2 });
+    await createMemberAssignment(args, caller());
+    const second = await createMemberAssignment({ ...args, operationId: "another-operation-123456" }, caller()) as { assignmentId: string };
+
+    expect(mocks.rows.get(`assignments/${first.assignmentId}`)).toMatchObject({ creditsRequired: 7, coinsDeducted: 7 });
+    expect(mocks.rows.get(`assignments/${second.assignmentId}`)).toMatchObject({ creditsRequired: 2, coinsDeducted: 2 });
+    expect(mocks.rows.get(`wallets/${studio}::professional`)?.availableCoins).toBe(21);
+  });
+
   it("uses the activity's saved cost and membership role and makes retry atomic", async () => {
     const args = { ...activityFixture(), creditsRequired: 0, assignerId: "forged", assignerName: "Forged" };
     const first = await createMemberAssignment(args, caller()) as { assignmentId: string };
@@ -212,6 +224,17 @@ describe("trusted assignment charging", () => {
 });
 
 describe("trusted listing and promotion decisions", () => {
+  it("charges a pending listing at the current configured package price", async () => {
+    const args = { ...placementFixture(), mode: "listing", decision: "approve" };
+    mocks.rows.set(`earningPackages/${studio}`, {
+      listingPackages: [{ id: "listing", tenantId: studio, resourceType: "program", status: "active", name: "Listing", costCredits: 3 }],
+    });
+
+    await manageResourcePlacement(args, caller("admin", "superadmin"));
+    expect(mocks.rows.get(`wallets/${studio}::professional`)?.availableCoins).toBe(27);
+    expect([...mocks.rows.values()].find((row) => row.source === "listing")).toMatchObject({ transactionType: "debit", coins: 3 });
+  });
+
   it("charges the creator once from trusted package pricing and refunds the verified debit once", async () => {
     const args = placementFixture();
     await manageResourcePlacement(args, caller());

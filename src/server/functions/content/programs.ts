@@ -96,7 +96,13 @@ export const updateProgram: FnHandler = async (data, caller) => {
     const existing = existingSnap.data() ?? {};
     assertContentOwner(caller, existing, input.tenantId);
     assertImmutableFields(existing, input);
-    const payload = preserveContentPlacement(caller, existing, input, toFirestoreProgramData(input));
+    const payload = preserveContentPlacement(caller, existing, input, toFirestoreProgramData(input), {
+      allowCreditsChange: true,
+    });
+    if (existing.status === input.status && existing.publicationState === input.publicationState) {
+      delete payload.publishedAt;
+      delete payload.archivedAt;
+    }
     const effective = { ...input, status: payload.status ?? existing.status, publicationState: payload.publicationState ?? existing.publicationState } as ProgramWriteInput;
     const effectiveIssues = validateProgramBusinessRules(effective);
     if (effectiveIssues.length > 0) throw businessValidationError("Program", effectiveIssues);

@@ -232,7 +232,7 @@ export async function uploadProgramThumbnail(args: {
   file: File;
 }): Promise<{ thumbnailUrl: string; thumbnailPath: string }> {
   const extension = sanitizeExtension(args.file);
-  const thumbnailPath = `programs/${args.tenantId}/${args.programId}/thumbnail.${extension}`;
+  const thumbnailPath = `programs/${args.tenantId}/${args.programId}/thumbnail-${crypto.randomUUID()}.${extension}`;
   const storageRef = ref(storage, thumbnailPath);
   await uploadBytes(storageRef, args.file, { contentType: args.file.type });
   const thumbnailUrl = await getDownloadURL(storageRef);

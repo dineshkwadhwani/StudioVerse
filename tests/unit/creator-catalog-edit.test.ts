@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canEditCreatorRecord } from "@/lib/content/creator-ownership";
+import { normalizeProgramForm } from "@/lib/validation/program.schema";
 import { creatorEditHref, eventToCreatorForm, programToCreatorForm } from "@/modules/resources/catalog-edit";
 import type { ProgramRecord } from "@/types/program";
 import type { EventRecord } from "@/types/event";
@@ -28,10 +29,11 @@ describe("creator catalog editing", () => {
       promoted: false, promotionStatus: "none", promotionPackageId: null, listingStatus: "none", listingPackageId: null,
       createdAt: null, updatedAt: null, publishedAt: null, archivedAt: null,
     };
-    const program = programToCreatorForm({ ...shared, deliveryType: "course", durationValue: 1, durationUnit: "hours", details: "Details", availableFrom: null, expiresAt: null } as ProgramRecord);
+    const program = programToCreatorForm({ ...shared, topicIds: ["topic-1"], deliveryType: "course", durationValue: 1, durationUnit: "hours", details: "Details", availableFrom: null, expiresAt: null } as ProgramRecord);
     const event = eventToCreatorForm({ ...shared, eventType: "webinar", eventSource: "studioverse_manager", eventDate: "2027-01-01", eventTime: "10:00", locationAddress: "Online", locationCity: "Online", details: "Details", cost: 0 } as EventRecord);
     for (const form of [program, event]) {
       expect(form).toMatchObject({ id: "resource", tenantId: "training-studio", visibility: "private", published: true, creditsRequired: "5", promotionStatus: "none", listingStatus: "none" });
     }
+    expect(normalizeProgramForm({ ...program, creditsRequired: "2" }, "publish").topicIds).toEqual(["topic-1"]);
   });
 });

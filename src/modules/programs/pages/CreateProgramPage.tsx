@@ -295,7 +295,7 @@ export default function CreateProgramPage({ config }: Props) {
           <p className={styles.subtitle}>
             Programs you create will be available within your workspace scope. They will appear in the wider catalogue only after a listing package is selected and approved.
           </p>
-          {formValues.id ? <p className={styles.subtitle}>Pricing, visibility and placement are locked during editing.</p> : null}
+          {formValues.id ? <p className={styles.subtitle}>Visibility and placement are locked during editing.</p> : null}
           {error ? <p className={styles.error}>{error}</p> : null}
           {message ? <p className={styles.info}>{message}</p> : null}
           {editUnavailable ? <p className={styles.error}>This program is unavailable for editing in this studio.</p> : <ProgramForm

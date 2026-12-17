@@ -25,16 +25,6 @@ const STUDIOS = [
     live: true,
   },
   {
-    id: "recruitment-studio",
-    name: "Recruitment Studio",
-    subtitle: "For Recruiters & Talent Teams",
-    tagline: "The platform for recruiters to evaluate candidates and find the best available talent. Screen, assess, and place top resources with structured pipelines and smart workflows.",
-    icon: "🔍",
-    image: "/recruitment-studio.png",
-    href: "/recruitment-studio",
-    live: true,
-  },
-  {
     id: "training-studio",
     name: "Training Studio",
     subtitle: "For Trainers & Learning Organizations",
@@ -42,6 +32,16 @@ const STUDIOS = [
     icon: "📚",
     image: "/training-studio.png",
     href: "/training-studio",
+    live: true,
+  },
+  {
+    id: "recruitment-studio",
+    name: "Recruitment Studio",
+    subtitle: "For Recruiters & Talent Teams",
+    tagline: "The platform for recruiters to evaluate candidates and find the best available talent. Screen, assess, and place top resources with structured pipelines and smart workflows.",
+    icon: "🔍",
+    image: "/recruitment-studio.png",
+    href: "/recruitment-studio",
     live: true,
   },
   {
@@ -137,10 +137,10 @@ export default async function Home() {
             <Image src="/coaching-studio.png" alt="" fill sizes="400px" style={{ objectFit: "cover" }} />
           </div>
           <div className={styles.mosaicCell}>
-            <Image src="/recruitment-studio.png" alt="" fill sizes="200px" style={{ objectFit: "cover" }} />
+            <Image src="/training-studio.png" alt="" fill sizes="200px" style={{ objectFit: "cover" }} />
           </div>
           <div className={styles.mosaicCell}>
-            <Image src="/training-studio.png" alt="" fill sizes="200px" style={{ objectFit: "cover" }} />
+            <Image src="/recruitment-studio.png" alt="" fill sizes="200px" style={{ objectFit: "cover" }} />
           </div>
           <div className={styles.mosaicCell}>
             <Image src="/hr-studio.png" alt="" fill sizes="200px" style={{ objectFit: "cover" }} />

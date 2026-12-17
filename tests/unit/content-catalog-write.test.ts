@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as XLSX from "xlsx";
 import type { FnCaller } from "@/server/functions/types";
+import { parseProgramWorkbook, PROGRAM_TEMPLATE_HEADERS } from "@/server/programs/program-bulk-workbook";
 
 const mock = vi.hoisted(() => ({ rows: new Map<string, Record<string, unknown>>() }));
 vi.mock("server-only", () => ({}));
@@ -72,7 +74,9 @@ describe.each([
     Object.assign(row, { promotionStatus: "requested", promotionPackageId: "package-1", promotionCharge: { creditsDeducted: 3 }, promotionChargeTxId: "charge-1", listingStatus: "requested", listingPackageId: "listing-1", publicationState: "pending_publication_review" });
     await expect(update(input, caller("other"))).rejects.toMatchObject({ code: "permission-denied" });
     await expect(update({ ...input, tenantId: "coaching-studio", tenantIds: ["coaching-studio"] }, caller())).rejects.toMatchObject({ code: "permission-denied" });
-    await expect(update({ ...input, creditsRequired: 1 }, caller())).rejects.toMatchObject({ code: "failed-precondition" });
+    if (table === "events") {
+      await expect(update({ ...input, creditsRequired: 1 }, caller())).rejects.toMatchObject({ code: "failed-precondition" });
+    }
     await update({ ...input, name: "Edited" }, caller());
     expect(mock.rows.get(`${table}/resource`)).toMatchObject({ name: "Edited", creditsRequired: 5, promotionStatus: "requested", promotionPackageId: "package-1", promotionChargeTxId: "charge-1", listingStatus: "requested", listingPackageId: "listing-1", publicationState: "pending_publication_review" });
   });
@@ -126,6 +130,78 @@ describe.each([
     await expect(update({
       ...input, visibility: "public", catalogVisibility: "tenant_wide",
     }, caller())).rejects.toMatchObject({ code: "permission-denied" });
+  });
+});
+
+describe("program pricing", () => {
+  it("updates credits and a thumbnail together on an unplaced platform draft", async () => {
+    const admin = caller("admin", "superadmin");
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+      [...PROGRAM_TEMPLATE_HEADERS],
+      ["Imported program", "Summary", "Description", "Details", "Public", "Leadership", "Strategy", "", "English", "", "", 0, "", "", "", "Course", 1, "Hours"],
+    ]), "Programs");
+    const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+    const parsed = parseProgramWorkbook(bytes, {
+      tenantId,
+      tenantName: "Training Studio",
+      categories: [{ id: "category", name: "Leadership", subCategories: [{ id: "subcategory", name: "Strategy", topics: [] }] }],
+      languages: [{ name: "English", code: "en" }],
+      competencyLevels: [{ value: 1, label: "Foundation" }],
+    });
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toHaveLength(1);
+    const draft = { ...parsed.rows[0].input, id: "resource" };
+    await createProgram(draft, admin);
+
+    await updateProgram({
+      ...draft, creditsRequired: 2, thumbnailUrl: "https://example.test/new-image", thumbnailPath: "new-image",
+    }, admin);
+
+    expect(mock.rows.get("programs/resource")).toMatchObject({
+      creditsRequired: 2, thumbnailUrl: "https://example.test/new-image", thumbnailPath: "new-image",
+      status: "draft", publicationState: "draft",
+    });
+  });
+
+  it.each([
+    ["published", { status: "published", publicationState: "published", publishedAt: new Date("2026-01-01") }],
+    ["previously published", { publishedAt: new Date("2026-01-01") }],
+    ["pending listing", { listingStatus: "requested", listingPackageId: "listing-1" }],
+    ["pending promotion", { promotionStatus: "requested", promotionPackageId: "promotion-1" }],
+    ["charged placement", { listingChargeTxId: "charge-1" }],
+    ["creator-owned", { ownershipScope: "professional", ownerEntityId: "creator" }],
+  ])("allows superadmins to change credits for %s programs without modifying placement", async (_label, changes) => {
+    const admin = caller("admin", "superadmin");
+    await createProgram({ ...program, creditsRequired: 0 }, admin);
+    Object.assign(mock.rows.get("programs/resource")!, changes);
+
+    await updateProgram({ ...program, ...changes, creditsRequired: 2 }, admin);
+    expect(mock.rows.get("programs/resource")).toMatchObject({ ...changes, creditsRequired: 2 });
+  });
+
+  it("allows an owner to update credits while preserving their existing paid placement", async () => {
+    const owner = caller();
+    await createProgram(program, owner);
+    Object.assign(mock.rows.get("programs/resource")!, {
+      status: "published", publicationState: "published", visibility: "public",
+      listingStatus: "approved", listingPackageId: "listing-1", listingChargeTxId: "charge-1",
+    });
+
+    await expect(updateProgram({
+      ...program, creditsRequired: 2, visibility: "public",
+      status: "draft", publicationState: "pending_publication_review",
+      listingStatus: "requested", listingPackageId: "listing-1",
+    }, caller("other"))).rejects.toMatchObject({ code: "permission-denied" });
+    await updateProgram({
+      ...program, creditsRequired: 2, visibility: "public",
+      status: "draft", publicationState: "pending_publication_review",
+      listingStatus: "requested", listingPackageId: "listing-1",
+    }, owner);
+    expect(mock.rows.get("programs/resource")).toMatchObject({
+      creditsRequired: 2, status: "published", publicationState: "published",
+      listingStatus: "approved", listingPackageId: "listing-1", listingChargeTxId: "charge-1",
+    });
   });
 });
 

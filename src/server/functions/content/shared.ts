@@ -117,8 +117,10 @@ export function preserveContentPlacement(
   existing: Record<string, unknown>,
   incoming: ContentInput,
   output: Record<string, unknown>,
+  options?: { allowCreditsChange?: boolean },
 ): Record<string, unknown> {
   for (const field of ["creditsRequired", "cost"]) {
+    if (field === "creditsRequired" && options?.allowCreditsChange) continue;
     if (field in output && Number(output[field] ?? 0) !== Number(existing[field] ?? 0)) {
       throw new FnError("failed-precondition", "Content pricing cannot be changed through this operation.");
     }
@@ -138,6 +140,7 @@ export function preserveContentPlacement(
   }
   const result = { ...output };
   for (const field of ["creditsRequired", "cost", "promoted", "promotionPackageId", "promotionStatus", "listingPackageId", "listingStatus"]) {
+    if (field === "creditsRequired" && options?.allowCreditsChange) continue;
     delete result[field];
   }
   if ((existing.listingStatus && existing.listingStatus !== "none") ||

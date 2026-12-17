@@ -102,6 +102,7 @@ export function normalizeProgramForm(values: ProgramFormValues, mode: ProgramSav
     categoryName: null,
     subCategoryId: parsed.subCategoryId || null,
     subCategoryName: null,
+    topicIds: parsed.topicIds,
     shortDescription: parsed.shortDescription,
     longDescription: parsed.longDescription,
     thumbnailUrl: parsed.thumbnailUrl || null,

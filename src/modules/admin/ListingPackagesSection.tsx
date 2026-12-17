@@ -435,7 +435,7 @@ export default function ListingPackagesSection({ operatorId }: Props) {
                   <input
                     className={styles.input}
                     type="number"
-                    min={1}
+                    min={0}
                     value={formValues.costCredits}
                     onChange={(event) => setFormValues((prev) => ({ ...prev, costCredits: event.target.value }))}
                   />

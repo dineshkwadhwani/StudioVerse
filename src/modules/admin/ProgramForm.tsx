@@ -518,7 +518,7 @@ export default function ProgramForm({
                   value={value.creditsRequired}
                   onChange={(event) => onChange("creditsRequired", event.target.value)}
                   inputMode="numeric"
-                  disabled={busy || lockPlacement}
+                  disabled={busy}
                 />
                 {errors.creditsRequired ? <p className={styles.error}>{errors.creditsRequired}</p> : null}
               </div>

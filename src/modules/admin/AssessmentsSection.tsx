@@ -15,7 +15,7 @@ import { listActiveListingPackagesForTenant } from "@/services/listingPackages.s
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
 import { listCategories, listSubCategories, listTopics } from "@/services/categories.service";
 import { listLanguages } from "@/services/languages.service";
-import { saveAssessmentDefinition } from "@/services/assessments.service";
+import { planAssessmentPlacement, saveAssessmentDefinition } from "@/services/assessments.service";
 import {
   approveAssessmentPromotionRequest,
   chargePromotionRequestOnSubmission,
@@ -465,7 +465,8 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
       questionsPerAttempt: String(assessment.questionsPerAttempt),
       analysisPrompt: assessment.analysisPrompt,
       questionGenerationPrompt: assessment.questionGenerationPrompt,
-      status: normalizeAssessmentStatus(assessment.status),
+      status: assessment.publicationState === "pending_publication_review"
+        ? "published" : normalizeAssessmentStatus(assessment.status),
       publicationState: assessment.publicationState === "published" ? "published" : "unpublished",
       visibility: assessment.visibility === "private" ? "private" : "public",
       ownershipScope: assessment.ownershipScope,
@@ -681,6 +682,14 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
       const existingAssessment = isExisting
         ? assessments.find((assessment) => assessment.id === assessmentId)
         : undefined;
+      const { promotionStatus, listingStatus, approveListing, approvePromotion } = planAssessmentPlacement({
+        existing: existingAssessment,
+        isSuperAdmin: Boolean(isSuperAdmin),
+        publish: hasPublishIntent,
+        promoted: formValues.promoted,
+        promotionPackageId: formValues.promotionPackageId.trim(),
+        listingPackageId: formValues.listingPackageId.trim(),
+      });
       let assessmentImageUrl =
         formValues.assessmentImageUrl ||
         existingAssessment?.assessmentImageUrl ||
@@ -699,9 +708,6 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
         assessmentImagePath = nextPath;
       }
 
-      const promotionStatus = formValues.promoted && formValues.promotionPackageId.trim()
-        ? (isSuperAdmin ? "promoted" : "requested")
-        : "none";
       const categoryName = categoryOptionsForTenant.find((item) => item.id === formValues.categoryId)?.name ?? null;
       const subCategoryName = subCategoryOptionsForTenant.find((item) => item.id === formValues.subCategoryId)?.name ?? null;
       
@@ -716,13 +722,6 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
       };
       console.log("[AssessmentsSection] Save assessment - Category debug:", JSON.stringify(debugInfo, null, 2));
       
-      const hasListingPackage = formValues.listingPackageId.trim().length > 0;
-      const listingStatus = hasPublishIntent && hasListingPackage
-        ? (isSuperAdmin ? "approved" : "requested")
-        : "none";
-      const approveListing = !isExisting && isSuperAdmin && listingStatus === "approved";
-      const approvePromotion = !isExisting && isSuperAdmin && promotionStatus === "promoted";
-
       const newQuestions = isExisting
         ? generatedQuestions.slice(existingQuestionCount)
         : generatedQuestions;
@@ -779,7 +778,7 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
         }
       }
 
-      if (promotionStatus === "requested") {
+      if (!isExisting && promotionStatus === "requested") {
         const operatorId = auth.currentUser?.uid ?? "system";
         try {
           await chargePromotionRequestOnSubmission({

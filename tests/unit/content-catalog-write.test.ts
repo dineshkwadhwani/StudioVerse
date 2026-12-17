@@ -213,4 +213,54 @@ describe("assessment catalog writes", () => {
     await updateAssessment({ ...assessment, name: "Edited", generatedQuestions: [] }, caller("admin", "superadmin"));
     expect(mock.rows.get("assessments/resource")).toMatchObject({ name: "Edited", promotionStatus: "requested", promotionPackageId: "package-1", promotionChargeTxId: "charge-1", creditsRequired: 5 });
   });
+
+  it("submits listing and promotion for an existing assessment without bypassing approval", async () => {
+    const admin = caller("admin", "superadmin");
+    await createAssessment(assessment, admin);
+    await updateAssessment({
+      ...assessment, generatedQuestions: [], status: "published", publicationState: "published",
+      promotionStatus: "requested", promotionPackageId: "promotion-1",
+      listingStatus: "requested", listingPackageId: "listing-1",
+    }, admin);
+    expect(mock.rows.get("assessments/resource")).toMatchObject({
+      status: "draft", publicationState: "pending_publication_review",
+      promoted: false, promotionStatus: "requested", promotionPackageId: "promotion-1",
+      listingStatus: "requested", listingPackageId: "listing-1", publishedAt: null,
+    });
+  });
+
+  it("allows a rejected listing to be requested again", async () => {
+    const admin = caller("admin", "superadmin");
+    await createAssessment(assessment, admin);
+    Object.assign(mock.rows.get("assessments/resource")!, {
+      listingStatus: "rejected", listingPackageId: "old-listing", publicationState: "rejected_publication",
+    });
+    await updateAssessment({
+      ...assessment, generatedQuestions: [], listingStatus: "requested", listingPackageId: "new-listing",
+      publicationState: "pending_publication_review",
+    }, admin);
+    expect(mock.rows.get("assessments/resource")).toMatchObject({
+      listingStatus: "requested", listingPackageId: "new-listing", publicationState: "pending_publication_review",
+    });
+  });
+
+  it("does not replace existing or charged placements", async () => {
+    const admin = caller("admin", "superadmin");
+    await createAssessment(assessment, admin);
+    Object.assign(mock.rows.get("assessments/resource")!, {
+      promotionStatus: "requested", promotionPackageId: "old-promotion",
+      promotionChargeTxId: "charge-1", listingStatus: "approved", listingPackageId: "old-listing",
+    });
+    await expect(updateAssessment({
+      ...assessment, generatedQuestions: [], promotionStatus: "requested", promotionPackageId: "new-promotion",
+    }, admin)).rejects.toMatchObject({ code: "failed-precondition" });
+    await expect(updateAssessment({
+      ...assessment, generatedQuestions: [], listingStatus: "requested", listingPackageId: "new-listing",
+      publicationState: "pending_publication_review",
+    }, admin)).rejects.toMatchObject({ code: "failed-precondition" });
+    expect(mock.rows.get("assessments/resource")).toMatchObject({
+      promotionPackageId: "old-promotion", promotionChargeTxId: "charge-1",
+      listingStatus: "approved", listingPackageId: "old-listing",
+    });
+  });
 });

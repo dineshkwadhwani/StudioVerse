@@ -28,6 +28,7 @@ vi.mock("@/server/db", () => {
   });
   return {
     adminDb: {
+      addDoc: vi.fn(async () => ({})),
       getDoc: vi.fn(async (ref: { path: string; id: string }) => snapshot(ref)),
       setDoc: vi.fn(async (ref: { path: string }, data: Record<string, unknown>) => {
         mocks.rows.set(ref.path, data);
@@ -71,6 +72,7 @@ import {
 } from "@/server/functions/wallets/mutations";
 import { createMemberAssignment, createMemberCohortAssignment } from "@/server/functions/wallets/assignments";
 import { manageResourcePlacement, submitMemberBotHero, decideMemberBotHero } from "@/server/functions/wallets/placements";
+import { updateAssessment } from "@/server/functions/content/assessments";
 import { createMemberDevelopmentPlan, updateMemberDevelopmentPlan } from "@/server/functions/wallets/development";
 import { issueProfileCompletionReward } from "@/server/functions/wallets/handlers";
 
@@ -224,6 +226,42 @@ describe("trusted assignment charging", () => {
 });
 
 describe("trusted listing and promotion decisions", () => {
+  it("requests and approves both placements on an existing platform assessment without charging twice", async () => {
+    const admin = caller("admin", "superadmin");
+    const assessment = {
+      id: "assessment", tenantId: studio, tenantIds: [studio], name: "Assessment",
+      ownershipScope: "platform", ownerEntityId: "", createdBy: "admin",
+      assessmentType: "quiz", renderStyle: "single-choice", reportStyle: "summary",
+      creditsRequired: 5, questionBankCount: 1, questionsPerAttempt: 1,
+      visibility: "public", status: "draft", publicationState: "unpublished",
+      promoted: false, promotionStatus: "none", promotionPackageId: null,
+      listingStatus: "none", listingPackageId: null, generatedQuestions: [],
+    };
+    mocks.rows.set("users/admin", { userType: "superadmin", status: "active" });
+    mocks.rows.set("assessments/assessment", assessment);
+    mocks.rows.set(`earningPackages/${studio}`, {
+      listingPackages: [{ id: "listing", resourceType: "assessment", status: "active", costCredits: 5 }],
+      promotionPackages: [{ id: "promotion", resourceType: "assessment", status: "active", costCredits: 5, durationValue: 1, durationUnit: "weeks" }],
+    });
+
+    await updateAssessment({
+      ...assessment, publicationState: "pending_publication_review",
+      listingStatus: "requested", listingPackageId: "listing",
+      promotionStatus: "requested", promotionPackageId: "promotion",
+    }, admin);
+    const operation = { resourceType: "assessment", resourceId: "assessment", decision: "approve" };
+    await manageResourcePlacement({ ...operation, mode: "listing" }, admin);
+    await manageResourcePlacement({ ...operation, mode: "promotion" }, admin);
+    await manageResourcePlacement({ ...operation, mode: "listing" }, admin);
+    await manageResourcePlacement({ ...operation, mode: "promotion" }, admin);
+    expect(mocks.rows.get("assessments/assessment")).toMatchObject({
+      status: "published", publicationState: "published", listingStatus: "approved", listingPackageId: "listing",
+      promoted: true, promotionStatus: "promoted", promotionPackageId: "promotion",
+      promotionCharge: { creditsDeducted: 0 },
+    });
+    expect([...mocks.rows.keys()].filter((path) => path.startsWith("walletTransactions/"))).toHaveLength(0);
+  });
+
   it("charges a pending listing at the current configured package price", async () => {
     const args = { ...placementFixture(), mode: "listing", decision: "approve" };
     mocks.rows.set(`earningPackages/${studio}`, {

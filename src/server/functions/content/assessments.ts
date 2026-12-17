@@ -133,6 +133,34 @@ export const updateAssessment: FnHandler = async (data, caller) => {
     assertContentOwner(caller, existing, input.tenantId);
     assertImmutableFields(existing, input);
     const payload = preserveContentPlacement(caller, existing, input, toFirestoreAssessmentData(input));
+    if (input.promotionStatus === "requested") {
+      const currentStatus = existing.promotionStatus ?? "none";
+      if (currentStatus === "none") {
+        if (existing.promoted || existing.promotionPackageId || existing.promotionCharge || existing.promotionChargeTxId) {
+          throw new FnError("failed-precondition", "Existing promotion placement must be resolved first.");
+        }
+        payload.promoted = false;
+        payload.promotionStatus = "requested";
+        payload.promotionPackageId = input.promotionPackageId;
+      } else if (existing.promotionPackageId !== input.promotionPackageId) {
+        throw new FnError("failed-precondition", "Existing promotion placement must be resolved first.");
+      }
+    }
+    if (input.listingStatus === "requested") {
+      const currentStatus = existing.listingStatus ?? "none";
+      if (currentStatus === "none" || currentStatus === "rejected") {
+        if (existing.listingChargeTxId) {
+          throw new FnError("failed-precondition", "Existing listing placement must be resolved first.");
+        }
+        payload.listingStatus = "requested";
+        payload.listingPackageId = input.listingPackageId;
+        payload.status = "draft";
+        payload.publicationState = "pending_publication_review";
+        payload.publishedAt = null;
+      } else if (existing.listingPackageId !== input.listingPackageId) {
+        throw new FnError("failed-precondition", "Existing listing placement must be resolved first.");
+      }
+    }
     const effective = { ...input, status: payload.status ?? existing.status, publicationState: payload.publicationState ?? existing.publicationState } as AssessmentWriteInput;
     const effectiveIssues = validateAssessmentBusinessRules(effective);
     if (effectiveIssues.length > 0) throw businessValidationError("Assessment", effectiveIssues);

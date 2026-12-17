@@ -1,6 +1,6 @@
 import {httpsCallable} from "@/lib/db/functions";
 import {functions} from "@/services/firebase";
-import type {GeneratedQuestion} from "@/types/assessment";
+import type {AssessmentRecord, GeneratedQuestion} from "@/types/assessment";
 
 export type AssessmentQuestionWriteInput = GeneratedQuestion;
 
@@ -43,6 +43,38 @@ export type AssessmentWriteInput = {
   existingQuestionCount?: number;
   topicIds?: string[];
 };
+
+export function planAssessmentPlacement(input: {
+  existing?: Pick<AssessmentRecord, "promotionStatus" | "promotionPackageId" | "listingStatus" | "listingPackageId">;
+  isSuperAdmin: boolean;
+  publish: boolean;
+  promoted: boolean;
+  promotionPackageId: string;
+  listingPackageId: string;
+}) {
+  const { existing, isSuperAdmin, publish, promoted, promotionPackageId, listingPackageId } = input;
+  const existingPromotion = existing?.promotionStatus === "requested" || existing?.promotionStatus === "promoted";
+  const existingListing = existing?.listingStatus === "requested" || existing?.listingStatus === "approved";
+
+  if (existingPromotion && (!promoted || promotionPackageId !== (existing.promotionPackageId ?? ""))) {
+    throw new Error("Existing promotion requests and packages cannot be changed here.");
+  }
+  if (existingListing && (!publish || listingPackageId !== (existing.listingPackageId ?? ""))) {
+    throw new Error("Existing listing requests and packages cannot be changed here.");
+  }
+
+  const promotionStatus = existingPromotion ? existing.promotionStatus :
+    promoted && promotionPackageId ? (isSuperAdmin ? "promoted" : "requested") : "none";
+  const listingStatus = existingListing ? existing.listingStatus :
+    publish && listingPackageId ? (isSuperAdmin ? "approved" : "requested") : "none";
+
+  return {
+    promotionStatus,
+    listingStatus,
+    approvePromotion: isSuperAdmin && !existingPromotion && promotionStatus === "promoted",
+    approveListing: isSuperAdmin && !existingListing && listingStatus === "approved",
+  } as const;
+}
 
 const createAssessmentCallable = httpsCallable<Record<string, unknown>, {id: string; status: string}>(
   functions,

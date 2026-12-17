@@ -132,7 +132,9 @@ export const updateAssessment: FnHandler = async (data, caller) => {
     const existing = existingSnap.data() ?? {};
     assertContentOwner(caller, existing, input.tenantId);
     assertImmutableFields(existing, input);
-    const payload = preserveContentPlacement(caller, existing, input, toFirestoreAssessmentData(input));
+    const payload = preserveContentPlacement(caller, existing, input, toFirestoreAssessmentData(input), {
+      allowCreditsChange: true,
+    });
     if (input.promotionStatus === "requested") {
       const currentStatus = existing.promotionStatus ?? "none";
       if (currentStatus === "none") {

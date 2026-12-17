@@ -1,5 +1,6 @@
 import {httpsCallable} from "@/lib/db/functions";
-import {functions} from "@/services/firebase";
+import {getDownloadURL, ref, uploadBytes} from "@/lib/db/storage";
+import {functions, storage} from "@/services/firebase";
 import type {AssessmentRecord, GeneratedQuestion} from "@/types/assessment";
 
 export type AssessmentQuestionWriteInput = GeneratedQuestion;
@@ -74,6 +75,21 @@ export function planAssessmentPlacement(input: {
     approvePromotion: isSuperAdmin && !existingPromotion && promotionStatus === "promoted",
     approveListing: isSuperAdmin && !existingListing && listingStatus === "approved",
   } as const;
+}
+
+export async function uploadAssessmentImage(args: {
+  tenantId: string;
+  assessmentId: string;
+  file: File;
+}): Promise<{assessmentImageUrl: string; assessmentImagePath: string}> {
+  const extension = args.file.name.split(".").pop()?.toLowerCase();
+  const safeExtension = extension === "jpg" || extension === "jpeg" || extension === "png" || extension === "webp"
+    ? extension : "jpg";
+  const assessmentImagePath = `assessments/${args.tenantId}/${args.assessmentId}/cover-${crypto.randomUUID()}.${safeExtension}`;
+  const storageRef = ref(storage, assessmentImagePath);
+  await uploadBytes(storageRef, args.file, {contentType: args.file.type});
+  const assessmentImageUrl = await getDownloadURL(storageRef);
+  return {assessmentImageUrl, assessmentImagePath};
 }
 
 const createAssessmentCallable = httpsCallable<Record<string, unknown>, {id: string; status: string}>(

@@ -206,6 +206,47 @@ describe("program pricing", () => {
 });
 
 describe("assessment catalog writes", () => {
+  it("saves a replacement image and updated credits without changing existing placement", async () => {
+    const admin = caller("admin", "superadmin");
+    await createAssessment(assessment, admin);
+    Object.assign(mock.rows.get("assessments/resource")!, {
+      assessmentImageUrl: "https://example.test/old-image",
+      assessmentImagePath: "old-image",
+      promotionStatus: "promoted", promotionPackageId: "package-1", promoted: true,
+    });
+    await updateAssessment({
+      ...assessment, generatedQuestions: [], creditsRequired: 2,
+      assessmentImageUrl: "https://example.test/new-image", assessmentImagePath: "new-image",
+    }, admin);
+    expect(mock.rows.get("assessments/resource")).toMatchObject({
+      assessmentImageUrl: "https://example.test/new-image", assessmentImagePath: "new-image",
+      creditsRequired: 2, promotionStatus: "promoted", promotionPackageId: "package-1", promoted: true,
+    });
+  });
+
+  it("allows superadmins to change credits on published assessments while preserving paid placement", async () => {
+    const admin = caller("admin", "superadmin");
+    await createAssessment(assessment, admin);
+    Object.assign(mock.rows.get("assessments/resource")!, {
+      status: "published", publicationState: "published",
+      listingStatus: "approved", listingPackageId: "listing-1", listingChargeTxId: "listing-charge",
+      promotionStatus: "promoted", promotionPackageId: "promotion-1", promoted: true,
+      promotionChargeTxId: "promotion-charge",
+    });
+    const input = {
+      ...assessment, generatedQuestions: [], creditsRequired: 0,
+      status: "published", publicationState: "published",
+    };
+    await expect(updateAssessment(input, caller())).rejects.toMatchObject({ code: "permission-denied" });
+    await updateAssessment(input, admin);
+    expect(mock.rows.get("assessments/resource")).toMatchObject({
+      creditsRequired: 0, status: "published", publicationState: "published",
+      listingStatus: "approved", listingPackageId: "listing-1", listingChargeTxId: "listing-charge",
+      promotionStatus: "promoted", promotionPackageId: "promotion-1", promoted: true,
+      promotionChargeTxId: "promotion-charge",
+    });
+  });
+
   it("allows only superadmins and preserves existing financial placement", async () => {
     await expect(createAssessment(assessment, caller())).rejects.toMatchObject({ code: "permission-denied" });
     await createAssessment(assessment, caller("admin", "superadmin"));

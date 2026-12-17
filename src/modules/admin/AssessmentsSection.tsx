@@ -8,14 +8,13 @@ import {
   query,
   where,
 } from "@/lib/db/firestore";
-import { getDownloadURL, ref, uploadBytes } from "@/lib/db/storage";
-import { db, storage } from "@/services/firebase";
+import { db } from "@/services/firebase";
 import { listActivePromotionPackagesForTenant } from "@/services/promotionPackages.service";
 import { listActiveListingPackagesForTenant } from "@/services/listingPackages.service";
 import { getWalletByUserAndTenant } from "@/services/wallet.service";
 import { listCategories, listSubCategories, listTopics } from "@/services/categories.service";
 import { listLanguages } from "@/services/languages.service";
-import { planAssessmentPlacement, saveAssessmentDefinition } from "@/services/assessments.service";
+import { planAssessmentPlacement, saveAssessmentDefinition, uploadAssessmentImage } from "@/services/assessments.service";
 import {
   approveAssessmentPromotionRequest,
   chargePromotionRequestOnSubmission,
@@ -105,14 +104,6 @@ function buildAssessmentId(tenantId: string, name: string): string {
     .replace(/^-|-$/g, "")
     .slice(0, 40);
   return `${tenantId}-${slug}`;
-}
-
-function sanitizeExtension(file: File): string {
-  const extension = file.name.split(".").pop()?.toLowerCase();
-  if (extension === "jpg" || extension === "jpeg" || extension === "png" || extension === "webp") {
-    return extension;
-  }
-  return "jpg";
 }
 
 function validateAssessmentImageFile(file: File): string | null {
@@ -700,12 +691,11 @@ export default function AssessmentsSection({ tenants: propTenants, isSuperAdmin,
         "";
 
       if (selectedAssessmentImage) {
-        const extension = sanitizeExtension(selectedAssessmentImage);
-        const nextPath = `assessments/${formValues.tenantId}/${assessmentId}/cover.${extension}`;
-        const storageRef = ref(storage, nextPath);
-        await uploadBytes(storageRef, selectedAssessmentImage, { contentType: selectedAssessmentImage.type });
-        assessmentImageUrl = await getDownloadURL(storageRef);
-        assessmentImagePath = nextPath;
+        const uploaded = await uploadAssessmentImage({
+          tenantId: formValues.tenantId, assessmentId, file: selectedAssessmentImage,
+        });
+        assessmentImageUrl = uploaded.assessmentImageUrl;
+        assessmentImagePath = uploaded.assessmentImagePath;
       }
 
       const categoryName = categoryOptionsForTenant.find((item) => item.id === formValues.categoryId)?.name ?? null;

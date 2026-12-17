@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { getActiveTenantMembership } from "@/server/tenant-membership";
 import { getTenantConfigById } from "@/tenants";
 import { getTenantDisplayName, resolveTemplateForTenant } from "@/lib/notifications/templateResolver";
+import { normalizePhoneE164 } from "@/lib/phone";
 import type { InvitationDeliveryStatus } from "@/types/invitation";
 
 type Role = "company" | "professional" | "individual";
@@ -28,12 +29,6 @@ type Profile = {
 };
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
-const phone = (value: unknown) => {
-  const raw = text(value);
-  const digits = raw.replace(/\D/g, "");
-  if (!digits) return "";
-  return `+${!raw.startsWith("+") && digits.length === 10 ? `91${digits}` : digits}`;
-};
 const fields = "id,email,full_name,first_name,last_name,phone_e164,user_type,status";
 const membershipFields = "user_id,tenant_id,user_type,status,associated_company_id,associated_professional_id,company_name";
 
@@ -201,7 +196,7 @@ export async function POST(request: NextRequest) {
       }
       professionalId = coachId;
     }
-    const normalizedPhone = phone(body.phoneE164);
+    const normalizedPhone = normalizePhoneE164(body.phoneE164);
     if (action === "lookup") {
       if (!normalizedPhone) return fail("Phone number is required.", 400);
       const result = await admin.from("users").select(fields).eq("phone_e164", normalizedPhone).limit(2);
@@ -225,9 +220,37 @@ export async function POST(request: NextRequest) {
     const firstName = text(body.firstName);
     const lastName = text(body.lastName);
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail("A valid email is required.", 400);
+    const skipExisting = body.skipExisting === true;
+    if (skipExisting && (!firstName || !lastName || !normalizedPhone)) {
+      return fail("First name, last name, and phone number are required.", 400);
+    }
+    if (skipExisting) {
+      const existingEmail = await admin.from("users").select("id").eq("email", email).limit(1);
+      if (existingEmail.error) throw existingEmail.error;
+      if (existingEmail.data?.length) {
+        return NextResponse.json({ operation: "skipped", reason: "already-exists" });
+      }
+
+      const existingPhone = await admin.from("users").select("id").eq("phone_e164", normalizedPhone).limit(1);
+      if (existingPhone.error) throw existingPhone.error;
+      if (existingPhone.data?.length) {
+        return NextResponse.json({ operation: "skipped", reason: "already-exists" });
+      }
+
+      const pendingInvitation = await admin.from("invitations").select("id")
+        .eq("tenant_id", tenantId).eq("email", email).eq("status", "pending").limit(1);
+      if (pendingInvitation.error) throw pendingInvitation.error;
+      if (pendingInvitation.data?.length) {
+        return NextResponse.json({ operation: "skipped", reason: "already-exists" });
+      }
+    }
+
     const existing = await admin.from("users").select(fields).eq("email", email).maybeSingle();
     if (existing.error) throw existing.error;
     const profile = existing.data as Profile | null;
+    if (skipExisting && profile) {
+      return NextResponse.json({ operation: "skipped", reason: "already-exists" });
+    }
     if (profile?.user_type === "superadmin") {
       return fail("This account cannot be managed.", 409);
     }
@@ -275,6 +298,9 @@ export async function POST(request: NextRequest) {
       .eq("email", email).eq("status", "pending").limit(1).maybeSingle();
     if (pending.error) throw pending.error;
     if (pending.data) {
+      if (skipExisting) {
+        return NextResponse.json({ operation: "skipped", reason: "already-exists" });
+      }
       const inv = pending.data;
       if (inv.user_type !== target || inv.associated_company_id !== companyId ||
           inv.associated_professional_id !== professionalId) {

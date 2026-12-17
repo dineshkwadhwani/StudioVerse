@@ -11,6 +11,7 @@ import {
 } from "@/lib/db/firestore";
 import { auth } from "@/lib/auth/client";
 import type { InvitationDeliveryStatus } from "@/types/invitation";
+import { normalizePhoneE164 } from "@/lib/phone";
 
 export type ManageUserRole = "company" | "professional" | "individual";
 
@@ -69,21 +70,6 @@ function toStringValue(value: unknown): string {
 
 function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
-}
-
-function normalizePhone(value: string): string {
-  const trimmed = value.trim();
-  const digits = trimmed.replace(/\D/g, "");
-  if (trimmed.startsWith("+")) {
-    return `+${digits}`;
-  }
-  if (digits.length === 10) {
-    return `+91${digits}`;
-  }
-  if (digits.length > 10 && digits.startsWith("91")) {
-    return `+${digits}`;
-  }
-  return `+${digits}`;
 }
 
 function mapManagedUser(id: string, data: Record<string, unknown>): ManagedUserRecord {
@@ -235,7 +221,7 @@ export async function createScopedManagedUser(input: CreateManagedUserInput): Pr
     firstName: toStringValue(input.firstName),
     lastName: toStringValue(input.lastName),
     email: normalizeEmail(input.email),
-    phoneE164: normalizePhone(input.phoneE164),
+    phoneE164: normalizePhoneE164(input.phoneE164),
     coachProfessionalId: input.coachProfessionalId?.trim() || undefined,
   });
 
@@ -248,6 +234,27 @@ export async function createScopedManagedUser(input: CreateManagedUserInput): Pr
         : "unknown",
     user: mapManagedUser(String(response.user.id ?? ""), response.user),
   };
+}
+
+export async function createScopedManagedUserForBulk(
+  input: CreateManagedUserInput,
+): Promise<"created" | "skipped"> {
+  const response = await callScopedManagedUserApi<{ operation: string }>({
+    action: "create",
+    tenantId: input.tenantId,
+    targetUserType: input.targetUserType,
+    firstName: toStringValue(input.firstName),
+    lastName: toStringValue(input.lastName),
+    email: normalizeEmail(input.email),
+    phoneE164: normalizePhoneE164(input.phoneE164),
+    coachProfessionalId: input.coachProfessionalId?.trim() || undefined,
+    skipExisting: true,
+  });
+
+  if (response.operation === "created" || response.operation === "skipped") {
+    return response.operation;
+  }
+  throw new Error("The bulk user request returned an unexpected result.");
 }
 
 export async function lookupScopedIndividualByPhone(input: {
@@ -266,7 +273,7 @@ export async function lookupScopedIndividualByPhone(input: {
     firstName: "",
     lastName: "",
     email: "",
-    phoneE164: normalizePhone(input.phoneE164),
+    phoneE164: normalizePhoneE164(input.phoneE164),
     coachProfessionalId: input.coachProfessionalId?.trim() || undefined,
   });
 

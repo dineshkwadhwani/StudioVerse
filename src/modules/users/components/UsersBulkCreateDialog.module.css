@@ -1,0 +1,144 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 35, 52, 0.55);
+}
+
+.dialog {
+  width: min(620px, 100%);
+  max-height: min(85vh, 760px);
+  overflow: auto;
+  border: 1px solid #c6dcea;
+  border-radius: 16px;
+  background: #f8fcff;
+  box-shadow: 0 18px 48px rgba(19, 58, 86, 0.24);
+  color: #133a56;
+}
+
+.header,
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+}
+
+.header {
+  border-bottom: 1px solid #d7e8f8;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.body {
+  padding: 18px 20px;
+}
+
+.body p {
+  margin: 0 0 12px;
+  color: #4d6e86;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.closeButton {
+  border: 0;
+  background: transparent;
+  color: #315972;
+  font-size: 1.6rem;
+  cursor: pointer;
+}
+
+.label {
+  display: block;
+  margin-top: 20px;
+  margin-bottom: 6px;
+  color: #315972;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.fileInput {
+  width: 100%;
+  color: #315972;
+}
+
+.fileName {
+  margin-top: 8px !important;
+}
+
+.secondaryButton,
+.primaryButton {
+  border-radius: 999px;
+  padding: 9px 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.secondaryButton {
+  border: 1px solid #1f5c9c;
+  background: #fff;
+  color: #1f5c9c;
+}
+
+.primaryButton {
+  border: 0;
+  background: linear-gradient(90deg, #1f5c9c 0%, #2bb6d1 100%);
+  color: #fff;
+}
+
+.secondaryButton:disabled,
+.primaryButton:disabled,
+.closeButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.actions {
+  justify-content: flex-end;
+  border-top: 1px solid #d7e8f8;
+}
+
+.error,
+.warning {
+  margin-top: 10px !important;
+  font-weight: 600;
+}
+
+.error {
+  color: #b3261e !important;
+}
+
+.warning {
+  color: #825000 !important;
+}
+
+.result {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid #d7e8f8;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.result p {
+  margin-bottom: 0;
+  color: #1b6c45;
+  font-weight: 700;
+}
+
+.result ul {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: #4d6e86;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}

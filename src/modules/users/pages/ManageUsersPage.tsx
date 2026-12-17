@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { normalizePhoneE164 } from "@/lib/phone";
 
 import { getUserProfile } from "@/services/profile.service";
 import { calculateEngagementIndex, type EngagementIndexResult } from "@/services/engagement-index.service";
@@ -16,6 +17,7 @@ import {
   lookupScopedIndividualByPhone,
   type ManagedUserRecord,
 } from "@/services/manage-users.service";
+import UsersBulkCreateDialog from "@/modules/users/components/UsersBulkCreateDialog";
 import type { TenantConfig } from "@/types/tenant";
 import ProfileDropdownMenu from "@/modules/app-shell/ProfileDropdownMenu";
 import landingStyles from "@/modules/landing/pages/LandingPage.module.css";
@@ -39,15 +41,6 @@ type CreatorProfile = {
 
 function isUserRole(value: unknown): value is UserRole {
   return value === "company" || value === "professional" || value === "individual" || value === "superadmin";
-}
-
-function normalizePhone(input: string): string {
-  const trimmed = input.trim();
-  const digits = trimmed.replace(/\D/g, "");
-  if (trimmed.startsWith("+")) return `+${digits}`;
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.length > 10 && digits.startsWith("91")) return `+${digits}`;
-  return `+${digits}`;
 }
 
 function getRoleDisplayLabel(
@@ -94,6 +87,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
   const [phoneLookupState, setPhoneLookupState] = useState<"idle" | "found" | "not-found">("idle");
   const [phoneLookupMessage, setPhoneLookupMessage] = useState("");
   const [engagementIndices, setEngagementIndices] = useState<Record<string, EngagementIndexResult>>({});
+  const [bulkCreateOpen, setBulkCreateOpen] = useState(false);
 
   useEffect(() => {
     const storedRoleRaw = sessionStorage.getItem("cs_role");
@@ -262,7 +256,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     setSuccess("");
     setWarning("");
 
-    const normalizedPhone = normalizePhone(phoneE164);
+    const normalizedPhone = normalizePhoneE164(phoneE164);
     if (!normalizedPhone) {
       setError("Phone number is required.");
       return;
@@ -319,7 +313,7 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
     const normalizedFirstName = firstName.trim();
     const normalizedLastName = lastName.trim();
     const normalizedEmail = email.trim().toLowerCase();
-    const normalizedPhone = normalizePhone(phoneE164);
+    const normalizedPhone = normalizePhoneE164(phoneE164);
 
     if (!normalizedPhone) {
       setError("Phone number is required.");
@@ -499,6 +493,14 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
               <button type="button" className={styles.button} onClick={handleCreateUser} disabled={saving}>
                 {saving ? "Creating..." : isAssociationMode ? "Create Association" : "Create User"}
               </button>
+              <button
+                type="button"
+                className={styles.searchButton}
+                onClick={() => setBulkCreateOpen(true)}
+                disabled={saving}
+              >
+                Bulk Create
+              </button>
             </div>
 
             {error ? <p className={styles.error}>{error}</p> : null}
@@ -569,6 +571,20 @@ export default function ManageUsersPage({ tenantConfig }: ManageUsersPageProps) 
           </section>
         </div>
       </div>
+      {bulkCreateOpen && creator ? (
+        <UsersBulkCreateDialog
+          tenantId={tenantId}
+          targetUserType={targetUserType}
+          userTypeLabel={getRoleDisplayLabel(targetUserType, tenantConfig)}
+          coachLabel={showCoachDropdown ? professionalLabel : undefined}
+          coachProfessionalId={showCoachDropdown ? coachProfessionalId || undefined : undefined}
+          coachName={showCoachDropdown
+            ? coaches.find((coach) => coach.id === coachProfessionalId)?.fullName
+            : undefined}
+          onClose={() => setBulkCreateOpen(false)}
+          onImported={async () => loadManagedUsers(creator)}
+        />
+      ) : null}
     </main>
   );
 }

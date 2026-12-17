@@ -5,7 +5,11 @@ vi.mock("@/lib/auth/client", () => ({
 }));
 vi.mock("@/services/firebase", () => ({ db: {} }));
 
-import { createScopedManagedUser, lookupScopedIndividualByPhone } from "@/services/manage-users.service";
+import {
+  createScopedManagedUser,
+  createScopedManagedUserForBulk,
+  lookupScopedIndividualByPhone,
+} from "@/services/manage-users.service";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -48,5 +52,29 @@ describe("managed-user client requests", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({
       action: "lookup", tenantId: "coaching-studio", phoneE164: "+919876543210",
     });
+  });
+
+  it("requests duplicate-safe creation for bulk-imported users", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ operation: "skipped" }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const operation = await createScopedManagedUserForBulk({
+      tenantId: "training-studio",
+      targetUserType: "individual",
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "Jane@example.com",
+      phoneE164: "9876543210",
+    });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({
+      tenantId: "training-studio",
+      email: "jane@example.com",
+      phoneE164: "+919876543210",
+      skipExisting: true,
+    });
+    expect(operation).toBe("skipped");
   });
 });

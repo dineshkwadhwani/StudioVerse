@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestGroqChatCompletion } from "@/lib/ai/groq";
 
-const GROQ_MODEL = "llama-3.3-70b-versatile";
-
 export async function POST(request: NextRequest) {
   let body: { prompt?: string };
   try {
@@ -33,7 +31,6 @@ export async function POST(request: NextRequest) {
         },
       ],
       {
-        model: GROQ_MODEL,
         temperature: 0.2,
       }
     );

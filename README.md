@@ -54,7 +54,7 @@ npm test
 | `RESEND_API_KEY` | Email (also set in Vercel) |
 | `RAZORPAY_MODE`, `RAZORPAY_<STUDIO>_<LIVE\|TEST>_{API_KEY,KEY_SECRET}` | Per-studio payments |
 | `GROQ_API_KEY` | AI features |
-| `GROQ_BOT_MODEL` | Optional bot chat model; defaults to `llama-3.3-70b-versatile` |
+| `GROQ_MODEL` | Optional shared bot and assessment model; defaults to `llama-3.3-70b-versatile` |
 | `CRON_SECRET` | Protects `/api/cron/notifications` |
 
 Never commit or print secret values.

@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestGroqChatCompletion } from "@/lib/ai/groq";
 
-const GROQ_MODEL = "llama-3.3-70b-versatile";
-
 export type GenerateQuestionsRequestBody = {
   assessmentName: string;
   assessmentContext: string;
@@ -190,7 +188,6 @@ async function repairJsonWithGroq(rawContent: string): Promise<{ parsed: unknown
         },
       ],
       {
-        model: GROQ_MODEL,
         temperature: 0,
         responseFormat: { type: "json_object" },
       }
@@ -424,7 +421,6 @@ Return only a JSON array of ${questionCount} question objects. No other text.`;
         { role: "user", content: userPrompt },
       ],
       {
-        model: GROQ_MODEL,
         temperature: 0.6,
       }
     );

@@ -8,7 +8,6 @@ export type GroqMessage = {
 };
 
 export type GroqChatOptions = {
-  model?: string;
   temperature?: number;
   maxTokens?: number;
   topP?: number;
@@ -60,6 +59,15 @@ function getGroqApiKey(): string {
     throw new Error("Missing GROQ_API_KEY in environment.");
   }
   return apiKey;
+}
+
+function getGroqModel(): string {
+  const variable = process.env.GROQ_MODEL !== undefined ? "GROQ_MODEL" : "GROQ_BOT_MODEL";
+  const model = process.env[variable]?.trim();
+  if (model === "") {
+    throw new Error(`${variable} must not be empty.`);
+  }
+  return model ?? DEFAULT_GROQ_MODEL;
 }
 
 function sanitizeText(value: unknown): string {
@@ -123,6 +131,7 @@ export async function requestGroqChatCompletion(
   }
 
   const apiKey = getGroqApiKey();
+  const model = getGroqModel();
   const dispatcher = await getOptionalGroqDispatcher();
 
   let response: Response;
@@ -134,7 +143,7 @@ export async function requestGroqChatCompletion(
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: options.model ?? DEFAULT_GROQ_MODEL,
+        model,
         messages,
         temperature: options.temperature ?? 0.3,
         max_tokens: options.maxTokens,

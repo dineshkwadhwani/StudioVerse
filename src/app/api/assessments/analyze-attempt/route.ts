@@ -7,8 +7,6 @@ import {
 } from "@/modules/assessments/report-styles";
 import type { AssessmentReportStyle } from "@/types/assessment";
 
-const GROQ_MODEL = "llama-3.3-70b-versatile";
-
 type SubmittedAnswer = {
   questionText: string;
   selectedLabel: string;
@@ -471,6 +469,7 @@ ${answersText}`;
   });
 
   let rawResponse = "";
+  let responseModel = "";
   try {
     const completion = await requestGroqChatCompletion(
       [
@@ -478,12 +477,12 @@ ${answersText}`;
         { role: "user", content: userPrompt },
       ],
       {
-        model: GROQ_MODEL,
         temperature: 0.3,
       }
     );
 
     rawResponse = completion.choices[0]?.message?.content ?? "";
+    responseModel = completion.model;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
       return new Response(null, { status: 499 });
@@ -492,7 +491,6 @@ ${answersText}`;
     console.error("[analyze-attempt] Groq request failed", {
       requestId,
       ...errorDetails,
-      model: GROQ_MODEL,
       answerCount: body.answers.length,
       reportStyle,
     });
@@ -529,7 +527,7 @@ ${answersText}`;
 
     return NextResponse.json({
       aiProvider: "groq",
-      model: GROQ_MODEL,
+      model: responseModel,
       raw: rawResponse,
       structured: normalized,
       summary: normalized.summary,
@@ -547,7 +545,7 @@ ${answersText}`;
 
     return NextResponse.json({
       aiProvider: "groq",
-      model: GROQ_MODEL,
+      model: responseModel,
       raw: rawResponse,
       structured: normalizeReport(null, reportStyle),
       summary: rawResponse.trim() || "Assessment completed successfully.",

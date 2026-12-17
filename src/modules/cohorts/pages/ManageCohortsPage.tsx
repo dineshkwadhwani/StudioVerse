@@ -464,7 +464,7 @@ export default function ManageCohortsPage({ tenantConfig }: Props) {
                 : `Create cohorts, add ${individualLabelPlural}, and manage your coaching groups in one place.`}
             </p>
             <p className={styles.subtitle}>
-              {`A Cohort requires more than one ${individualLabel} and becomes Active only when a ${professionalLabel} is assigned.`}
+              {`A Cohort becomes Active with at least ${MIN_COHORT_MEMBER_COUNT} ${individualLabelPlural}. Assigning a ${professionalLabel} is optional.`}
             </p>
 
             <div className={styles.field}>

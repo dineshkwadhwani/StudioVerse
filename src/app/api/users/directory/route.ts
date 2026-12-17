@@ -87,7 +87,7 @@ export async function POST(request: NextRequest) {
     const users: Array<Record<string, unknown>> = [];
     for (let offset = 0; ; offset += 1000) {
       let query = admin.from("tenant_memberships")
-        .select("user_id,user_type,associated_company_id,associated_professional_id,users!tenant_memberships_user_id_fkey(id,user_type,full_name,email,profile_photo_url,data)")
+        .select("user_id,user_type,associated_company_id,associated_professional_id,users!tenant_memberships_user_id_fkey(id,user_type,full_name,email,profile_photo_url,bio,professional_headline,data)")
         .eq("tenant_id", tenantId).eq("status", "active").eq("user_type", target).neq("user_id", user.id);
       if (actor.userType === "company" || actor.userType === "professional") {
         query = query.is("associated_company_id", null).is("associated_professional_id", null);
@@ -98,12 +98,13 @@ export async function POST(request: NextRequest) {
         const row = raw as unknown as {
           user_id: string; user_type: string; associated_company_id: string | null;
           associated_professional_id: string | null;
-          users: { user_type: string; full_name: string; email: string; profile_photo_url: string | null; data: Record<string, unknown> | null } | null;
+          users: { user_type: string; full_name: string; email: string; profile_photo_url: string | null;
+            bio: string | null; professional_headline: string | null; data: Record<string, unknown> | null } | null;
         };
         if (!row.users || row.users.user_type === "superadmin") continue;
         const data = row.users.data ?? {};
-        const headline = text(data.professionalHeadline);
-        const bio = text(data.bio);
+        const headline = text(row.users.professional_headline ?? data.professionalHeadline);
+        const bio = text(row.users.bio ?? data.bio);
         const expertiseAreas = strings(data.expertiseAreas);
         const certifications = strings(data.certifications);
         const fields = [text(row.users.full_name), headline, bio, ...expertiseAreas, ...certifications];

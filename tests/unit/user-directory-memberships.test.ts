@@ -40,7 +40,8 @@ const member = {
   user_id: "secondary", tenant_id: "training-studio", status: "active", user_type: "professional",
   associated_company_id: null, associated_professional_id: null,
   users: { user_type: "individual", full_name: "Secondary", email: "secondary@example.invalid",
-    profile_photo_url: null, data: { professionalHeadline: "Leadership coach", expertiseAreas: ["Leadership"] } },
+    profile_photo_url: null, professional_headline: "Leadership coach", bio: "Mentor",
+    data: { professionalHeadline: "Stale", expertiseAreas: ["Leadership"] } },
 };
 
 beforeEach(() => {
@@ -54,8 +55,15 @@ describe("studio directory", () => {
   it("uses active selected-studio role and returns matching shared-profile fields", async () => {
     const response = await POST(request(search));
     expect(await response.json()).toMatchObject({
-      users: [{ id: "secondary", userType: "professional", professionalHeadline: "Leadership coach" }],
+      users: [{ id: "secondary", userType: "professional", professionalHeadline: "Leadership coach", bio: "Mentor" }],
     });
+  });
+
+  it("falls back to legacy profile JSON when typed fields are absent", async () => {
+    state.rows = [{ ...member, users: { ...member.users, professional_headline: null, bio: null,
+      data: { professionalHeadline: "Leadership mentor", bio: "Legacy bio" } } }];
+    const body = await (await POST(request(search))).json();
+    expect(body.users).toMatchObject([{ professionalHeadline: "Leadership mentor", bio: "Legacy bio" }]);
   });
 
   describe("assignment contact lookup", () => {

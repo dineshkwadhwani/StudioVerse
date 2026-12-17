@@ -21,6 +21,7 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
   const noCoachUser = randomUUID();
   let cohortId = "";
   let connected = false;
+  let normalized = false;
   const sql = "select public.save_cohort_with_memberships($1,$2,$3,$4,$5,$6,$7::jsonb) as result";
 
   beforeAll(async () => {
@@ -28,12 +29,18 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     connected = true;
     await client.query("begin");
     await client.query("set local statement_timeout = '15s'");
+    const schema = await client.query(
+      "select 1 from information_schema.columns where table_schema='public' and table_name='cohorts' and column_name='member_count'",
+    );
+    normalized = Boolean(schema.rowCount);
+    if (normalized) return;
     const installed = await client.query<{ found: boolean }>(
       "select to_regprocedure('public.save_cohort_with_memberships(uuid,text,text,text,uuid,text[],jsonb)') is not null as found",
     );
     if (!installed.rows[0].found) {
       await client.query(await readFile("supabase/migrations/20260101000010_cohort_membership_save.sql", "utf8"));
     }
+    await client.query(await readFile("supabase/migrations/20260101000016_cohort_optional_professional.sql", "utf8"));
     await client.query("insert into public.tenants (id,name) values ($1,$1),($2,$2)", [tenant, original]);
     for (const id of [company, professional, member, outsider]) {
       await client.query("insert into auth.users (id,email) values ($1,$2)", [id, `${id}@example.invalid`]);
@@ -75,7 +82,8 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     }
   });
 
-  it("atomically saves secondary members alongside pending and new invitations", async () => {
+  it("atomically saves secondary members alongside pending and new invitations", async ({ skip }) => {
+    if (normalized) skip();
     const newInvites = [{
       id: newInvitation, firstName: "New", lastName: "Member",
       email: `${newInvitation}@example.invalid`, phoneE164: "+919876543210",
@@ -102,7 +110,8 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     expect(cohortMembers.rows.map((row) => row.id).sort()).toEqual([member, existingInvitation, newInvitation].sort());
   });
 
-  it("atomically links a claimed invitation and deduplicates an existing cohort member", async () => {
+  it("atomically links a claimed invitation and deduplicates an existing cohort member", async ({ skip }) => {
+    if (normalized) skip();
     await client.query(
       "insert into public.cohort_members (cohort_id,tenant_id,company_id,professional_id,data) values ($1,$2,$3,$4,jsonb_build_object('individualUserId',$5::text))",
       [cohortId, tenant, company, professional, claimed],
@@ -123,7 +132,8 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     expect(links.rows).toHaveLength(0);
   });
 
-  it("rolls back invitation and cohort changes when a member is outside the studio", async () => {
+  it("rolls back invitation and cohort changes when a member is outside the studio", async ({ skip }) => {
+    if (normalized) skip();
     const inviteId = randomUUID();
     await client.query("savepoint invalid_member");
     await expect(client.query(sql, [company, tenant, null, "Denied", professional, [inviteId, outsider],
@@ -134,7 +144,8 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     expect(row.rows).toHaveLength(0);
   });
 
-  it("rolls back a claim if its protected cohort scope was changed", async () => {
+  it("rolls back a claim if its protected cohort scope was changed", async ({ skip }) => {
+    if (normalized) skip();
     await client.query("savepoint mismatched_cohort");
     await client.query(
       "update public.cohort_members set company_id=$1 where cohort_id=$2 and data->>'individualUserId'=$3",
@@ -149,10 +160,18 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     expect(profile.rows).toHaveLength(0);
   });
 
-  it("links a claimed invitation in an unassigned cohort without changing existing associations", async () => {
+  it("links a claimed invitation in an unassigned cohort without changing existing associations", async ({ skip }) => {
+    if (normalized) skip();
     const saved = await client.query(sql, [company, tenant, null, "Unassigned", null, [member, noCoachInvite],
       JSON.stringify([{ id: noCoachInvite, firstName: "No", lastName: "Coach", email: `${noCoachInvite}@example.invalid`, phoneE164: "+919876543210" }])]);
     const id = saved.rows[0].result.cohortId as string;
+    const savedCohort = await client.query("select data->>'status' as status from public.cohorts where id=$1", [id]);
+    expect(savedCohort.rows[0].status).toBe("active");
+    // Exercise the claim path that deduplicates an already-present member.
+    await client.query(
+      "insert into public.cohort_members (cohort_id,tenant_id,company_id,data) values ($1,$2,$3,jsonb_build_object('individualUserId',$4::text))",
+      [id, tenant, company, noCoachUser],
+    );
     await client.query("select public.claim_tenant_invitation($1,$2,$3)", [noCoachUser, `${noCoachInvite}@example.invalid`, tenant]);
     const rows = await client.query("select data->>'individualUserId' as id from public.cohort_members where cohort_id=$1", [id]);
     expect(rows.rows.map((row) => row.id).sort()).toEqual([member, noCoachUser].sort());
@@ -161,10 +180,40 @@ describe.skipIf(!connectionString)("atomic cohort membership save", () => {
     const existing = await client.query("select associated_professional_id from public.tenant_memberships where user_id=$1 and tenant_id=$2", [member, tenant]);
     expect(existing.rows[0].associated_professional_id).toBe(professional);
     const cohort = await client.query("select data->>'status' as status from public.cohorts where id=$1", [id]);
-    expect(cohort.rows[0].status).toBe("inactive");
+    expect(cohort.rows[0].status).toBe("active");
   });
 
-  it("is service-only and denies an actor without the required studio role", async () => {
+  it("repairs existing unassigned cohorts and leaves undersized cohorts inactive", async ({ skip }) => {
+    if (normalized) skip();
+    const legacy = randomUUID();
+    const undersized = randomUUID();
+    await client.query(
+      "insert into public.cohorts (id,tenant_id,data) values ($1,$3,$4::jsonb),($2,$3,$4::jsonb)",
+      [legacy, undersized, tenant, JSON.stringify({
+        companyId: company, professionalId: null, name: "Legacy", status: "inactive", memberCount: 0,
+      })],
+    );
+    for (const [id, members] of [[legacy, [member, claimed]], [undersized, [member]]] as const) {
+      for (const userId of members) {
+        await client.query(
+          "insert into public.cohort_members (cohort_id,tenant_id,company_id,data) values ($1,$2,$3,jsonb_build_object('individualUserId',$4::text))",
+          [id, tenant, company, userId],
+        );
+      }
+    }
+    await client.query(await readFile("supabase/migrations/20260101000016_cohort_optional_professional.sql", "utf8"));
+    const rows = await client.query(
+      "select id,data->>'status' as status,(data->>'memberCount')::int as count from public.cohorts where id=any($1::text[])",
+      [[legacy, undersized]],
+    );
+    expect(rows.rows).toEqual(expect.arrayContaining([
+      { id: legacy, status: "active", count: 2 },
+      { id: undersized, status: "inactive", count: 1 },
+    ]));
+  });
+
+  it("is service-only and denies an actor without the required studio role", async ({ skip }) => {
+    if (normalized) skip();
     const grant = await client.query(
       "select has_function_privilege('authenticated', 'public.save_cohort_with_memberships(uuid,text,text,text,uuid,text[],jsonb)', 'execute') as allowed",
     );

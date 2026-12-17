@@ -52,4 +52,42 @@ describe("document writes under RLS", () => {
     await expect(updateDoc(doc({}, "assignments", "assignment"), { status: "completed" }))
       .rejects.toThrow("document could not be updated");
   });
+
+  it("writes cohort assignment batch fields to typed columns", async () => {
+    mocks.read.mockResolvedValue({ data: null, error: null });
+    await setDoc(doc({}, "cohortAssignments", "batch"), {
+      activityId: "activity",
+      activityType: "program",
+      assignerId: "actor",
+      perMemberCredits: 3,
+      memberCount: 2,
+      totalCoinsDeducted: 6,
+    });
+    expect(mocks.insert).toHaveBeenCalledWith({
+      id: "batch",
+      activity_id: "activity",
+      activity_type: "program",
+      assigner_id: "actor",
+      per_member_credits: 3,
+      member_count: 2,
+      total_coins_deducted: 6,
+    });
+  });
+
+  it("writes message fields to columns while retaining unrelated overflow", async () => {
+    mocks.read.mockResolvedValue({ data: null, error: null });
+    await setDoc(doc({}, "messages", "message"), {
+      subject: "Introduction",
+      isLocked: true,
+      unlockFeeCoins: 2,
+      metadata: { origin: "test" },
+    });
+    expect(mocks.insert).toHaveBeenCalledWith({
+      id: "message",
+      subject: "Introduction",
+      is_locked: true,
+      unlock_fee_coins: 2,
+      data: { metadata: { origin: "test" } },
+    });
+  });
 });

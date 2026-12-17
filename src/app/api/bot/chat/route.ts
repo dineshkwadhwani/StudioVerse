@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requestGroqChatCompletion } from "@/lib/ai/groq";
+import { DEFAULT_GROQ_MODEL, requestGroqChatCompletion } from "@/lib/ai/groq";
 import type { GroqMessage } from "@/lib/ai/groq";
 import { consumeRateLimit } from "@/lib/rate-limit";
 
-const GROQ_MODEL = "llama-3.3-70b-versatile";
 const MAX_HISTORY_TURNS = 6;
 
 export async function POST(req: NextRequest) {
@@ -39,6 +38,11 @@ export async function POST(req: NextRequest) {
 
     if (!process.env.GROQ_API_KEY) {
       return NextResponse.json({ error: "AI service not configured." }, { status: 503, headers: rateLimit.headers });
+    }
+
+    const configuredModel = process.env.GROQ_BOT_MODEL?.trim();
+    if (configuredModel === "") {
+      throw new Error("GROQ_BOT_MODEL must not be empty.");
     }
 
     // Cap history to last MAX_HISTORY_TURNS turns
@@ -80,7 +84,7 @@ ${context ?? "No context provided."}`;
     ];
 
     const completion = await requestGroqChatCompletion(groqMessages, {
-      model: GROQ_MODEL,
+      model: configuredModel ?? DEFAULT_GROQ_MODEL,
       maxTokens: 300,
       temperature: 0.5,
     });

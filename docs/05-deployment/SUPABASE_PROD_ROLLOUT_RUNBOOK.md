@@ -78,6 +78,7 @@ Set for **Production** (and Preview where useful). Names only:
 | `RAZORPAY_<TENANT>_TEST_API_KEY`, `RAZORPAY_<TENANT>_TEST_KEY_SECRET`, `RAZORPAY_<TENANT>_LIVE_API_KEY`, `RAZORPAY_<TENANT>_LIVE_KEY_SECRET` | server | Per studio; `<TENANT>` = `COACHING_STUDIO`, `TRAINING_STUDIO`, `RECRUITMENT_STUDIO` |
 | `NEXT_PUBLIC_RAZORPAY_KEY_ID` | public | Fallback public key id |
 | `GROQ_API_KEY` | server | Bot + assessment AI (`GROQ_CA_CERT_PATH` only behind corporate proxies) |
+| `GROQ_BOT_MODEL` | server | Optional bot chat model; defaults to `llama-3.3-70b-versatile`. Does not affect assessment AI. |
 | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` | server | Operational alerts |
 | `ELEVEN_LAB_AGENT` | server | Voice agent id |
 | `APP_ENV` / `NEXT_PUBLIC_APP_ENV` | server/public | Selects Razorpay mode when `RAZORPAY_MODE` unset |
@@ -88,6 +89,8 @@ Set for **Production** (and Preview where useful). Names only:
 **Legacy — remove after Phase 8:** all `FIREBASE_*`, `NEXT_PUBLIC_FIREBASE_*`, `PRD_*` variables.
 
 Rules: never prefix a secret with `NEXT_PUBLIC_`; never log values; do not echo `.env.local`.
+
+Set `GROQ_BOT_MODEL` locally in `.env.local` and in Vercel for production, using a model available to the configured Groq account. Restart the local server after changes; redeploy after changing Vercel environment variables.
 
 ## 6. Storage buckets
 

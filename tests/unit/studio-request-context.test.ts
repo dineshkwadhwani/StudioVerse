@@ -16,6 +16,8 @@ describe("studio request context", () => {
   it("uses the path on localhost and the domain for a studio-hosted path", () => {
     expect(resolveTenantForLocation("/training-studio/dashboard", "localhost")?.id).toBe("training-studio");
     expect(resolveTenantForLocation("/dashboard", "training-studio.in")?.id).toBe("training-studio");
+    expect(resolveTenantForLocation("/dashboard", "trainingstudio.in")?.id).toBe("training-studio");
+    expect(resolveTenantForLocation("/dashboard", "www.trainingstudio.in")?.id).toBe("training-studio");
     expect(resolveTenantForLocation("/coaching-studio/dashboard", "training-studio.in")?.id).toBe("coaching-studio");
   });
 
@@ -34,5 +36,9 @@ describe("studio request context", () => {
     window.location.pathname = "/coaching-studio/dashboard";
     await options.global.fetch("https://example.invalid/rest/v1/users", { headers: {} });
     expect((fetch.mock.calls[1][1].headers as Headers).get("x-studio-id")).toBe("coaching-studio");
+    window.location.pathname = "/";
+    window.location.hostname = "trainingstudio.in";
+    await options.global.fetch("https://example.invalid/rest/v1/users", { headers: {} });
+    expect((fetch.mock.calls[2][1].headers as Headers).get("x-studio-id")).toBe("training-studio");
   });
 });

@@ -99,30 +99,69 @@ describe("studio route authorization", () => {
   });
 });
 
-describe("Training Studio domain redirects", () => {
+describe("Training Studio domain routing", () => {
   function request(host: string, path: string) {
     return new NextRequest(`https://${host}${path}`, { headers: { host } });
   }
 
-  it.each(["trainingstudio.in", "www.trainingstudio.in"])("redirects the %s homepage", async (host) => {
-    const response = await proxy(request(host, "/?source=test"));
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("https://www.thestudioverse.in/training-studio?source=test");
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.filters.length = 0;
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.invalid");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "test-key");
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "user-1" } }, error: null });
+    mocks.profile.mockResolvedValue({ data: { user_type: "professional", status: "active" }, error: null });
+    mocks.membership.mockResolvedValue({ data: null, error: null });
   });
 
-  it.each(["/programs?category=training", "/training-studio/programs?category=training"])(
-    "preserves the path and query for %s without duplicating the tenant prefix",
-    async (path) => {
-      const response = await proxy(request("trainingstudio.in", path));
-      expect(response.headers.get("location")).toBe("https://www.thestudioverse.in/training-studio/programs?category=training");
-    },
-  );
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
 
-  it("does not redirect other domains or subdomains", async () => {
-    for (const host of ["preview.trainingstudio.in", "www.thestudioverse.in", "training-studio.in"]) {
+  it.each(["trainingstudio.in", "www.trainingstudio.in"])("rewrites the %s homepage without redirecting", async (host) => {
+    const response = await proxy(request(host, "/?source=test"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-rewrite")).toBe(`https://${host}/training-studio?source=test`);
+  });
+
+  it("rewrites deep links on the same host and preserves query strings", async () => {
+    const response = await proxy(request("trainingstudio.in", "/programs?category=training"));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-rewrite")).toBe("https://trainingstudio.in/training-studio/programs?category=training");
+  });
+
+  it("does not rewrite an already prefixed path", async () => {
+    const response = await proxy(request("trainingstudio.in", "/training-studio/programs"));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-rewrite")).toBeNull();
+  });
+
+  it("does not map unrelated domains or subdomains", async () => {
+    for (const host of ["preview.trainingstudio.in", "www.thestudioverse.in"]) {
       const response = await proxy(request(host, "/"));
       expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("x-middleware-rewrite")).toBeNull();
     }
+  });
+
+  it("keeps the existing hyphenated domain mapping", async () => {
+    const response = await proxy(request("training-studio.in", "/"));
+    expect(response.headers.get("x-middleware-rewrite")).toBe("https://training-studio.in/training-studio");
+  });
+
+  it("enforces protected-route authentication on the studio domain", async () => {
+    const response = await proxy(request("trainingstudio.in", "/dashboard"));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe("https://trainingstudio.in/training-studio/auth");
+  });
+
+  it("allows an active Training Studio member on a protected route", async () => {
+    mocks.membership.mockResolvedValue({ data: { user_type: "individual", status: "active" }, error: null });
+    const response = await proxy(request("trainingstudio.in", "/dashboard"));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-rewrite")).toBe("https://trainingstudio.in/training-studio/dashboard");
+    expect(mocks.filters).toContainEqual(["tenant_id", "training-studio"]);
   });
 
   it.each(["/api/bot/chat", "/_next/static/file.js", "/admin"])(

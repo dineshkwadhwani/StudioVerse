@@ -22,15 +22,9 @@ export function resolveTenantByHost(host: string): TenantConfig | undefined {
   const normalized = normalizeHost(host);
   return TENANT_CONFIGS.find((tenant) => {
     const tenantHost = normalizeHost(tenant.domain);
-    return normalized === tenantHost || normalized.endsWith(`.${tenantHost}`);
+    return normalized === tenantHost || normalized.endsWith(`.${tenantHost}`) ||
+      Boolean(tenant.domainAliases?.some((domain) => normalized === normalizeHost(domain)));
   });
-}
-
-export function resolveTenantRedirectByHost(host: string): TenantConfig | undefined {
-  const normalized = normalizeHost(host);
-  return TENANT_CONFIGS.find((tenant) =>
-    tenant.redirectDomains?.some((domain) => normalized === normalizeHost(domain)),
-  );
 }
 
 export function resolveTenantForLocation(pathname: string, hostname: string): TenantConfig | undefined {

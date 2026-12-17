@@ -115,7 +115,7 @@ Mode selection:
 1. Add the domain to deployment platform.
 2. Ensure host resolution maps to the new tenant via existing tenant resolver logic.
 3. Validate direct domain access rewrites to `/<new-tenant-id>` paths.
-4. For Training Studio's `trainingstudio.in` redirect, attach both the apex and `www` domains to the Vercel project, verify DNS and TLS certificates, and deploy. Page requests redirect to the shared StudioVerse origin; `training-studio.in` remains a separate configured domain.
+4. For Training Studio's `trainingstudio.in` alias, attach both the apex and `www` domains to the Vercel project, verify DNS and TLS certificates, and deploy. Page requests are internally rewritten while retaining the studio domain; `training-studio.in` remains a separate configured domain.
 
 ### 7) Data and admin readiness (Supabase)
 

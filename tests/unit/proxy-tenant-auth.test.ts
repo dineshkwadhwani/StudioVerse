@@ -98,3 +98,38 @@ describe("studio route authorization", () => {
     expect(response.headers.get("location")).toBe("http://localhost:3000/training-studio/auth");
   });
 });
+
+describe("Training Studio domain redirects", () => {
+  function request(host: string, path: string) {
+    return new NextRequest(`https://${host}${path}`, { headers: { host } });
+  }
+
+  it.each(["trainingstudio.in", "www.trainingstudio.in"])("redirects the %s homepage", async (host) => {
+    const response = await proxy(request(host, "/?source=test"));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe("https://www.thestudioverse.in/training-studio?source=test");
+  });
+
+  it.each(["/programs?category=training", "/training-studio/programs?category=training"])(
+    "preserves the path and query for %s without duplicating the tenant prefix",
+    async (path) => {
+      const response = await proxy(request("trainingstudio.in", path));
+      expect(response.headers.get("location")).toBe("https://www.thestudioverse.in/training-studio/programs?category=training");
+    },
+  );
+
+  it("does not redirect other domains or subdomains", async () => {
+    for (const host of ["preview.trainingstudio.in", "www.thestudioverse.in", "training-studio.in"]) {
+      const response = await proxy(request(host, "/"));
+      expect(response.headers.get("location")).toBeNull();
+    }
+  });
+
+  it.each(["/api/bot/chat", "/_next/static/file.js", "/admin"])(
+    "preserves existing non-page handling for %s",
+    async (path) => {
+      const response = await proxy(request("trainingstudio.in", path));
+      expect(response.headers.get("location")).toBeNull();
+    },
+  );
+});

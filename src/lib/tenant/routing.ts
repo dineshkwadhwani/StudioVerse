@@ -26,6 +26,13 @@ export function resolveTenantByHost(host: string): TenantConfig | undefined {
   });
 }
 
+export function resolveTenantRedirectByHost(host: string): TenantConfig | undefined {
+  const normalized = normalizeHost(host);
+  return TENANT_CONFIGS.find((tenant) =>
+    tenant.redirectDomains?.some((domain) => normalized === normalizeHost(domain)),
+  );
+}
+
 export function resolveTenantForLocation(pathname: string, hostname: string): TenantConfig | undefined {
   const firstSegment = pathname.split("/")[1];
   return TENANT_CONFIGS.find((tenant) => tenant.id === firstSegment) ?? resolveTenantByHost(hostname);

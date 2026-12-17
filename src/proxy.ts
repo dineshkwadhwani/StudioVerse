@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { TENANT_CONFIGS } from "@/tenants";
 import { resolveProxyAuth } from "@/lib/supabase/proxy";
 import type { StudioRole } from "@/lib/auth/types";
-import { resolveTenantByHost } from "@/lib/tenant/routing";
+import { resolveTenantByHost, resolveTenantRedirectByHost } from "@/lib/tenant/routing";
 
 const STATIC_FILE_EXTENSIONS = [
   ".css",
@@ -87,6 +87,14 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
 
   const host = request.headers.get("host") ?? "";
+  const redirectTenant = resolveTenantRedirectByHost(host);
+  if (redirectTenant) {
+    const url = new URL("https://www.thestudioverse.in");
+    url.pathname = pathname === "/" ? `/${redirectTenant.id}` : getEffectivePath(pathname, redirectTenant.id);
+    url.search = request.nextUrl.search;
+    return NextResponse.redirect(url);
+  }
+
   const tenant = resolveTenantByHost(host);
   const tenantId = tenant?.id ?? null;
   const effectivePath = getEffectivePath(pathname, tenantId);

@@ -4,6 +4,7 @@ export const config: TenantConfig = {
   id: "training-studio",
   name: "Training Studio",
   domain: "training-studio.in",
+  redirectDomains: ["trainingstudio.in"],
   platform: {
     name: "StudioVerse",
   },

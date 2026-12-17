@@ -2,6 +2,7 @@ export type TenantConfig = {
   id: string;
   name: string;
   domain: string;
+  redirectDomains?: string[];
   platform: {
     name: string;
   };
